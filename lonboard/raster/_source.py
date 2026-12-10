@@ -1,0 +1,252 @@
+from __future__ import annotations
+
+import itertools
+from abc import ABC, abstractmethod
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Any, Generic, Literal, TypeVar, get_args
+
+import numpy as np
+from pyproj.transformer import Transformer
+
+from lonboard._geoarrow.ops import Bbox
+
+if TYPE_CHECKING:
+    from async_geotiff import GeoTIFF, Overview, Tile
+    from morecantile import TileMatrixSet
+    from numpy.typing import NDArray
+    from pyproj import CRS
+    from raster_expr import Expr
+
+T = TypeVar("T")
+"""The type of a tile that a source fetches."""
+
+StorageType = Literal["int8", "int16", "int32", "uint8", "uint16", "uint32", "float32"]
+"""The data type of an array that the page can run an expression on."""
+
+Dimension = Literal["y", "x", "band"]
+"""A dimension of the array of a GeoTIFF: its rows, its columns or its bands."""
+
+_SOURCE_NUMBERS = itertools.count()
+"""The number of each new source, which makes the name of its input."""
+
+
+@dataclass(frozen=True)
+class TileArray:
+    """One array of a tile, as the page uploads it."""
+
+    name: str
+    """The name of the input that reads the array."""
+
+    data: NDArray[Any]
+    """The elements of the array, C-contiguous, in the order of `axes`."""
+
+    axes: tuple[int | Literal["y", "x"], ...]
+    """The axes of `data`, in the order of its bytes.
+
+    `"y"` and `"x"` are the rows and the columns of the tile, and a number is the
+    length of another axis, such as the bands.
+    """
+
+
+@dataclass(frozen=True)
+class TileArrays:
+    """The arrays of one tile, which the page runs an expression on."""
+
+    width: int
+    """The width of the tile in pixels."""
+
+    height: int
+    """The height of the tile in pixels."""
+
+    arrays: tuple[TileArray, ...]
+    """Each array of the tile."""
+
+
+class RasterSource(ABC, Generic[T]):
+    """The data of a raster layer: its tile grid, its tiles, and their input.
+
+    There is a subclass for each kind of data, such as
+    [GeoTIFFSource][lonboard.raster.GeoTIFFSource]. Give a source and an expression
+    of its input to [RasterLayer][lonboard.RasterLayer].
+
+    !!! warning
+        Expressions are experimental. This API can change in a later version.
+    """
+
+    _tile_matrix_set: TileMatrixSet
+    """The tile grid of the data."""
+
+    _crs: CRS
+    """The coordinate reference system of the tile grid."""
+
+    _bounds: Bbox
+    """The bounds of the data, in WGS84 degrees."""
+
+    _center: tuple[float, float]
+    """The center of the data, in WGS84 degrees."""
+
+    @abstractmethod
+    def input(self) -> Expr:
+        """Return the input of an expression that reads the tiles of this source."""
+
+    @abstractmethod
+    async def _fetch_tile(self, x: int, y: int, z: int) -> T:
+        """Fetch the tile at column `x` and row `y` of the level `z` of the grid."""
+
+    @abstractmethod
+    def _tile_arrays(self, tile: T) -> TileArrays:
+        """Return the arrays of a tile, in the order of the bytes of the input."""
+
+
+class GeoTIFFSource(RasterSource["Tile"]):
+    """A GeoTIFF, as a source of a [RasterLayer][lonboard.RasterLayer].
+
+    The input of the source is one array with the bands of the GeoTIFF, in the data
+    type of the file. A pixel with the nodata value of the file is not valid. An
+    alpha band of the file is one band of the input, as each other band is, and it
+    does not make a pixel not valid.
+
+    The input of each source has a name of its own, so an expression of two sources
+    reads two arrays.
+
+    !!! warning
+        Expressions are experimental. This API can change in a later version.
+
+    **Example:**
+
+    ```py
+    import raster_expr as rx
+    from async_geotiff import GeoTIFF
+    from obstore.store import HTTPStore
+
+    from lonboard import Map, RasterLayer
+    from lonboard.raster import GeoTIFFSource
+
+    store = HTTPStore("https://naipeuwest.blob.core.windows.net/naip/v002/co/2023/co_030cm_2023/38104")
+    geotiff = await GeoTIFF.open("m_3810401_ne_13_030_20231010_20240104.tif", store=store)
+
+    naip = GeoTIFFSource(geotiff)
+    red, green, blue, nir = naip.input()
+    layer = RasterLayer(naip, render_tile=rx.rgb(nir, red, green))
+    m = Map(layer)
+    ```
+    """
+
+    def __init__(self, geotiff: GeoTIFF, /) -> None:
+        """Make a source of a GeoTIFF.
+
+        Args:
+            geotiff: A GeoTIFF instance from [Async-GeoTIFF](https://developmentseed.org/async-geotiff/latest/).
+
+        Raises:
+            ValueError: If the data type of the GeoTIFF is not one of `int8`,
+                `int16`, `int32`, `uint8`, `uint16`, `uint32` and `float32`.
+
+        """
+        from async_geotiff.enums import Interleaving
+        from async_geotiff.tms import generate_tms
+
+        self._geotiff = geotiff
+        self._dtype = _storage_type(geotiff.dtype)
+        self._name = f"geotiff-{next(_SOURCE_NUMBERS)}"
+
+        # The bands of a pixel are next to each other in a pixel-interleaved file,
+        # and each band is one plane in a band-separate file.
+        self._dimensions: tuple[Dimension, ...] = (
+            ("y", "x", "band")
+            if geotiff.interleaving == Interleaving.PIXEL
+            else ("band", "y", "x")
+        )
+
+        # Overviews are listed finest first, and the grid has the coarsest level
+        # first.
+        self._images: list[GeoTIFF | Overview] = [
+            *reversed(geotiff.overviews),
+            geotiff,
+        ]
+        self._tile_matrix_set = generate_tms(geotiff)
+        self._crs = geotiff.crs
+
+        transformer = Transformer.from_crs(geotiff.crs, "EPSG:4326", always_xy=True)
+        min_x, min_y, max_x, max_y = transformer.transform_bounds(*geotiff.bounds)
+        self._bounds = Bbox(min_x, min_y, max_x, max_y)
+        self._center = (min_x + (max_x - min_x) / 2, min_y + (max_y - min_y) / 2)
+
+    def input(self) -> Expr:
+        """Return the input of an expression that reads the tiles of this GeoTIFF.
+
+        Index or unpack the input to get its bands: `red, green, blue, nir =
+        source.input()` for a file of four bands, or `source.input()[3]` for its
+        fourth band.
+
+        Returns:
+            The input, as an expression of [raster-expr](https://pypi.org/project/raster-expr/).
+
+        Raises:
+            ImportError: If raster-expr is not installed.
+
+        """
+        _require_raster_expr()
+        import raster_expr as rx
+
+        dims = [
+            (
+                name,
+                rx.Y if name == "y" else rx.X if name == "x" else self._geotiff.count,
+            )
+            for name in self._dimensions
+        ]
+        return rx.input(
+            self._name,
+            dtype=self._dtype,
+            nodata=self._geotiff.nodata,
+            dims=dims,
+        )
+
+    async def _fetch_tile(self, x: int, y: int, z: int) -> Tile:
+        return await self._images[z].fetch_tile(x, y, boundless=False)
+
+    def _tile_arrays(self, tile: Tile) -> TileArrays:
+        array = tile.array
+
+        # Async-GeoTIFF gives the dimensions (band, y, x), as a view of the bytes of
+        # the file. This transpose gives the dimensions of the input, which are in
+        # the order of those bytes, so the array of a whole tile needs no copy. An
+        # edge tile is clipped to the image, and it is copied to be contiguous.
+        order = [("band", "y", "x").index(name) for name in self._dimensions]
+        data = np.ascontiguousarray(np.transpose(array.data, order))
+        axes = tuple(
+            array.count if name == "band" else name for name in self._dimensions
+        )
+        return TileArrays(
+            width=array.width,
+            height=array.height,
+            arrays=(TileArray(name=self._name, data=data, axes=axes),),
+        )
+
+
+def _require_raster_expr() -> None:
+    """Raise an `ImportError` that says how to install raster-expr, if it is missing."""
+    try:
+        import raster_expr  # noqa: F401
+    except ImportError as error:
+        raise ImportError(
+            "An expression of a RasterLayer needs the package raster-expr.\n"
+            "Run `pip install 'lonboard[raster]'`.",
+        ) from error
+
+
+def _storage_type(dtype: np.dtype | None) -> StorageType:
+    """Return the storage type of the data type of a GeoTIFF.
+
+    Raises:
+        ValueError: If the data type is not a storage type.
+
+    """
+    for storage_type in get_args(StorageType):
+        if dtype == storage_type:
+            return storage_type
+
+    raise ValueError(
+        f"The GeoTIFF has the data type {dtype}, and a source reads only {', '.join(get_args(StorageType))}",
+    )
