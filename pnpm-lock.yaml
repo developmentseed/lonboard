@@ -79,6 +79,9 @@ importers:
       '@developmentseed/morecantile':
         specifier: ^0.10.0
         version: 0.10.0
+      '@developmentseed/raster-expr-webgpu-runtime':
+        specifier: ^0.1.0-alpha.3
+        version: 0.1.0-alpha.3
       '@developmentseed/raster-reproject':
         specifier: ^0.10.0
         version: 0.10.0
@@ -170,6 +173,9 @@ importers:
       '@types/react':
         specifier: ^19.3.0
         version: 19.3.0
+      '@webgpu/types':
+        specifier: ^0.1.60
+        version: 0.1.74
       autoprefixer:
         specifier: ^10.6.2
         version: 10.6.2(postcss@8.5.32)
@@ -759,6 +765,9 @@ packages:
 
   '@developmentseed/range-reader@0.10.0':
     resolution: {integrity: sha512-ZY8YHTWnz6V97sIgImqEw8mFJ4OHd6TVqn2M7xyUI/evSuAJlqP9YzU/32FieZ7wDk+Q4JOAKnYGenhWBTCy3Q==}
+
+  '@developmentseed/raster-expr-webgpu-runtime@0.1.0-alpha.3':
+    resolution: {integrity: sha512-BO5gabUuPRS3OZGnm+6gqbim1sOAmVvs2c6IKNgbQjHf/fpU17lnaDVP1qFLbf8k+451vO456Og36PDCeZYAmA==}
 
   '@developmentseed/raster-reproject@0.10.0':
     resolution: {integrity: sha512-6mkQt9fL7log1Lig0t84Rg5a/4cuk4FmUFzhYR0tl5U7QvzObkC2oKXgR8Ft9aztZaUgFtbL3nXYvM45+l0idg==}
@@ -5386,6 +5395,8 @@ snapshots:
       - geotiff
 
   '@developmentseed/range-reader@0.10.0': {}
+
+  '@developmentseed/raster-expr-webgpu-runtime@0.1.0-alpha.3': {}
 
   '@developmentseed/raster-reproject@0.10.0': {}
 

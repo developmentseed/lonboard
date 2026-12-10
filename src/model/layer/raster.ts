@@ -1,27 +1,51 @@
 import type { TextureSource } from "@deck.gl/core";
-import type { TileLayerProps } from "@deck.gl/geo-layers";
+import type {
+  TileLayerProps,
+  _TileLoadProps as TileLoadProps,
+} from "@deck.gl/geo-layers";
 import { TileLayer } from "@deck.gl/geo-layers";
 import { BitmapLayer } from "@deck.gl/layers";
-import type { MinimalTileData } from "@developmentseed/deck.gl-raster";
+import type {
+  GetTileDataOptions,
+  MinimalTileData,
+} from "@developmentseed/deck.gl-raster";
 import {
   RasterTileLayer,
   TileMatrixSetAdaptor,
 } from "@developmentseed/deck.gl-raster";
 import type { TileMatrixSet } from "@developmentseed/morecantile";
+import {
+  createParameterValues,
+  createPipeline,
+} from "@developmentseed/raster-expr-webgpu-runtime";
 import type { WidgetModel } from "@jupyter-widgets/base";
 import memoizeOne from "memoize-one";
 import proj4 from "proj4";
 import type { Converter, PROJJSONDefinition } from "proj4/dist/lib/core.js";
+import { gpuDevice } from "../../gpu/device.js";
+import type { TileRecord } from "../../gpu/tile-runner.js";
+import { TileRunner } from "../../gpu/tile-runner.js";
 import { omitUndefined } from "../../util.js";
 import { invoke } from "../dispatch.js";
 import { BaseLayerModel } from "./base.js";
+import type { ArraysReply } from "./raster-arrays.js";
+import { decodeTileArrays } from "./raster-arrays.js";
 
 // This must be kept in sync with lonboard/layer/_raster.py
 const MSG_KIND = "raster-get-tile-data";
 
+/** The bytes of the textures of the tiles that a layer that draws an expression keeps. */
+const MAX_CACHE_BYTES = 256 * 1024 * 1024;
+
 type TileResponse =
   | { type: "empty" }
   | { type: "encoded-image"; media_type: string }
+  | { error: string };
+
+/** The reply of Python to a tile request of a layer that draws an expression. */
+type ExpressionTileResponse =
+  | { type: "empty" }
+  | ArraysReply
   | { error: string };
 
 type TileData = MinimalTileData & {
@@ -48,11 +72,24 @@ export class RasterModel extends BaseLayerModel {
     3857: Converter;
   };
 
+  /**
+   * The JSON text of the shader that the page runs on each tile, or `null` for
+   * a layer that draws the images of Python.
+   */
+  protected shader: string | null | undefined;
+
+  /** The runner of `shader` on the tiles, which the first tile starts to make. */
+  protected loadingTileRunner: Promise<TileRunner> | null = null;
+
+  /** The runner of `shader` on the tiles, once it is made. */
+  protected tileRunner: TileRunner | null = null;
+
   constructor(model: WidgetModel, updateStateCallback: () => void) {
     super(model, updateStateCallback);
 
     this.initRegularAttribute("_tile_matrix_set", "tileMatrixSet");
     this.initCrs("_crs");
+    this.initRegularAttribute("_shader", "shader");
     this.initRegularAttribute("_tile_size", "tileSize");
     this.initRegularAttribute("zoom_offset", "zoomOffset");
     this.initRegularAttribute("max_zoom", "maxZoom");
@@ -163,6 +200,64 @@ export class RasterModel extends BaseLayerModel {
   };
 
   /**
+   * Load a tile of a layer that draws an expression: ask Python for the arrays
+   * of the tile, and run the shader on them.
+   */
+  getExpressionTileData = async (
+    tile: TileLoadProps,
+    options: GetTileDataOptions,
+  ): Promise<TileRecord | null> => {
+    const runner = await this.loadTileRunner();
+    const { device, signal } = options;
+    const { x, y, z } = tile.index;
+
+    const [message, buffers] = await invoke<ExpressionTileResponse>(
+      this.model,
+      {
+        tile: {
+          index: { x, y, z },
+        },
+      },
+      MSG_KIND,
+      { signal, timeout: 10000 },
+    );
+
+    if ("error" in message) {
+      console.error("Error fetching tile data:", message.error);
+      return null;
+    }
+
+    if (message.type === "empty") {
+      return null;
+    }
+
+    const arrays = decodeTileArrays(message, buffers);
+    return runner.loadTile(arrays, { device, index: { x, y, z }, signal });
+  };
+
+  /** Return the runner of the shader on the tiles, and make it at the first call. */
+  protected loadTileRunner(): Promise<TileRunner> {
+    const { shader } = this;
+    if (!shader) {
+      throw new Error("This layer draws no expression");
+    }
+
+    this.loadingTileRunner ??= this.makeTileRunner(shader);
+    return this.loadingTileRunner;
+  }
+
+  /** Make the runner of a shader, on the WebGPU device of the page. */
+  private async makeTileRunner(shader: string): Promise<TileRunner> {
+    const device = await gpuDevice();
+    const pipeline = await createPipeline(device, JSON.parse(shader));
+    const values = createParameterValues(pipeline);
+    const runner = new TileRunner(device, { pipeline, values });
+    this.tileRunner = runner;
+    tileRunnersForTests().set(this.model.model_id, runner);
+    return runner;
+  }
+
+  /**
    * The tile grid of `tileMatrixSet` in the source CRS. Memoized because
    * deck.gl-raster reloads every tile when it gets a new descriptor object.
    */
@@ -191,9 +286,33 @@ export class RasterModel extends BaseLayerModel {
     });
   }
 
-  render(): TileLayer | RasterTileLayer<TileData | null> {
+  renderExpression(
+    tilesetDescriptor: TileMatrixSetAdaptor,
+  ): RasterTileLayer<TileRecord | null> {
+    return new RasterTileLayer<TileRecord | null>({
+      ...this.baseLayerProps(),
+      ...this.layerProps(),
+      tilesetDescriptor,
+      getTileData: this.getExpressionTileData,
+      renderTile: (record) =>
+        record && this.tileRunner ? this.tileRunner.renderTile(record) : null,
+      onTileUnload: (tile) => this.tileRunner?.release(tile.content),
+      maxCacheByteSize: MAX_CACHE_BYTES,
+    });
+  }
+
+  render():
+    | TileLayer
+    | RasterTileLayer<TileData | null>
+    | RasterTileLayer<TileRecord | null> {
     const tileMatrixSet = this.tileMatrixSet;
     const converters = this.converters;
+    if (tileMatrixSet && converters && this.shader) {
+      return this.renderExpression(
+        this.tilesetDescriptor(tileMatrixSet, converters),
+      );
+    }
+
     if (tileMatrixSet && converters) {
       return this.renderTileMatrixSet(
         this.tilesetDescriptor(tileMatrixSet, converters),
@@ -227,6 +346,31 @@ export class RasterModel extends BaseLayerModel {
       },
     });
   }
+
+  finalize(): void {
+    super.finalize();
+
+    const id = this.model.model_id;
+    void this.loadingTileRunner?.then(
+      (runner) => {
+        tileRunnersForTests().delete(id);
+        runner.destroy();
+      },
+      () => undefined,
+    );
+  }
+}
+
+/**
+ * The runner of each layer that draws an expression, by the id of its model.
+ * Tests read the tiles from it, as they read the deck from `window.__deck`.
+ */
+function tileRunnersForTests(): Map<string, TileRunner> {
+  const scope = globalThis as {
+    __lonboardTileRunners?: Map<string, TileRunner>;
+  };
+  scope.__lonboardTileRunners ??= new Map();
+  return scope.__lonboardTileRunners;
 }
 
 function dataViewToImageBitmap(
