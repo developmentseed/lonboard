@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import io
+import json
 import math
 from concurrent.futures import ThreadPoolExecutor
 from typing import TYPE_CHECKING, Any, TypeVar
@@ -68,6 +69,15 @@ READ_TEXTURES = """
 }
 """
 
+# The text under the map of a layer whose WebGPU device is lost.
+DEVICE_LOST = (
+    "The browser lost the WebGPU device, and this layer draws no new tile until you "
+    "show the map again."
+)
+
+# Lose the WebGPU device of the runner of a layer.
+LOSE_DEVICE = "(id) => window.__lonboardTileRunners.get(id).device.destroy()"
+
 # The side of an image whose last tiles of 64 pixels are 58 pixels, and whose tile
 # of its coarsest level is 63 pixels: no edge tile is a multiple of 4 pixels.
 EDGE_IMAGE_SIZE = 250
@@ -129,6 +139,24 @@ def wait_for_tiles(page_session: Page, layer: RasterLayer) -> int:
         elif count > 0 and (quiet_ms := quiet_ms + 250) >= 1000:
             break
     return count
+
+
+def wait_for_error(page_session: Page, layer: RasterLayer, text: str) -> str:
+    """Wait until the text under the map of a layer has `text`, and return it all."""
+    shown = ""
+    for _ in range(80):
+        shown = "".join(output["text"] for output in layer._error_output.outputs)
+        if text in shown:
+            break
+        page_session.wait_for_timeout(250)
+    return shown
+
+
+def masked_quarter_layer(tmp_path: Path) -> RasterLayer:
+    """Return a layer of the true color of a file with a masked quarter."""
+    data, mask = masked_quarter()
+    path = write_geotiff(tmp_path / "masked_quarter.tif", data, mask=mask)
+    return true_color_layer(open_source(path))
 
 
 def canvas_image(page_session: Page, canvas: Locator) -> Image.Image:
@@ -412,3 +440,140 @@ def test_a_layer_that_leaves_the_map_frees_its_tiles(page_session, tmp_path):
     page_session.wait_for_timeout(2000)
 
     assert page_session.evaluate("() => window.__removedRunner.tileCount") == 0
+
+
+@pytest.mark.usefixtures("solara_test")
+def test_a_shader_that_webgpu_refuses_shows_its_error_under_the_map(
+    page_session,
+    tmp_path,
+):
+    layer = masked_quarter_layer(tmp_path)
+    shader = json.loads(layer._shader)
+    shader["wgsl"] += "\nfn broken() { undefined_function(); }\n"
+    layer._shader = json.dumps(shader)
+    show(page_session, layer)
+
+    shown = wait_for_error(page_session, layer, "WebGPU rejected the compute shader")
+    assert "WebGPU rejected the compute shader" in shown
+    assert page_session.evaluate(TILE_COUNT, layer.model_id) == 0
+
+
+@pytest.mark.usefixtures("solara_test")
+def test_a_shader_of_another_form_shows_the_error_of_the_runtime_under_the_map(
+    page_session,
+    tmp_path,
+):
+    layer = masked_quarter_layer(tmp_path)
+    shader = json.loads(layer._shader)
+    shader["output"] = "hsv"
+    layer._shader = json.dumps(shader)
+    show(page_session, layer)
+
+    shown = wait_for_error(page_session, layer, "TypeError")
+    assert 'TypeError: The output of the shader is "hsv"' in shown
+    assert page_session.evaluate(TILE_COUNT, layer.model_id) == 0
+
+
+@pytest.mark.usefixtures("solara_test")
+@pytest.mark.parametrize(
+    ("take_away", "cause"),
+    [
+        ("delete Navigator.prototype.gpu", "This browser has no WebGPU."),
+        (
+            "GPU.prototype.requestAdapter = async () => null",
+            "This browser has WebGPU, but it found no GPU that it can use.",
+        ),
+    ],
+)
+def test_a_page_with_no_webgpu_shows_the_cause_under_the_map(
+    page_session,
+    tmp_path,
+    take_away,
+    cause,
+):
+    page_session.evaluate(f"() => {{ {take_away}; }}")
+    layer = masked_quarter_layer(tmp_path)
+    show(page_session, layer)
+
+    assert cause in wait_for_error(page_session, layer, cause)
+    assert page_session.evaluate(TILE_COUNT, layer.model_id) == 0
+
+
+@pytest.mark.usefixtures("solara_test")
+def test_an_error_of_each_tile_shows_one_time_under_the_map(page_session, tmp_path):
+    path = write_geotiff(tmp_path / "gradient.tif", gradient(3, 256, np.uint8))
+    layer = true_color_layer(open_source(path))
+    # Each of the 16 tiles of the view gives the same error, for an input that the
+    # source does not send.
+    shader = json.loads(layer._shader)
+    shader["inputs"][0]["name"] = "other"
+    layer._shader = json.dumps(shader)
+    show(page_session, layer)
+
+    wait_for_error(page_session, layer, 'The tile has no array "other"')
+    page_session.wait_for_timeout(2000)
+
+    [text] = [output["text"] for output in layer._error_output.outputs]
+    assert 'Error: The tile has no array "other"' in text
+
+
+@pytest.mark.usefixtures("solara_test")
+def test_a_tile_that_the_map_aborts_shows_no_error(page_session, tmp_path):
+    path = write_geotiff(tmp_path / "gradient.tif", gradient(3, 256, np.uint8))
+    layer = true_color_layer(open_source(path))
+    fetch_tile = layer._fetch_tile
+
+    async def fetch_slowly(x: int, y: int, z: int) -> Tile:
+        await asyncio.sleep(2)
+        return await fetch_tile(x=x, y=y, z=z)
+
+    layer._fetch_tile = fetch_slowly
+    m, _ = show(page_session, layer)
+    # The map aborts the tiles that it loads when the layer leaves it.
+    page_session.wait_for_timeout(1000)
+    m.layers = ()
+    page_session.wait_for_timeout(3000)
+
+    assert layer._error_output.outputs == ()
+
+
+@pytest.mark.usefixtures("solara_test")
+def test_a_lost_device_shows_one_text_and_loads_no_new_tile(page_session, tmp_path):
+    path = write_geotiff(tmp_path / "gradient.tif", gradient(3, 256, np.uint8))
+    layer = true_color_layer(open_source(path))
+    requests = []
+    fetch_tile = layer._fetch_tile
+
+    async def count_and_fetch(x: int, y: int, z: int) -> Tile:
+        requests.append((x, y, z))
+        return await fetch_tile(x=x, y=y, z=z)
+
+    layer._fetch_tile = count_and_fetch
+    m, _ = show(page_session, layer)
+    assert wait_for_tiles(page_session, layer) > 0
+
+    page_session.evaluate(LOSE_DEVICE, layer.model_id)
+    wait_for_error(page_session, layer, DEVICE_LOST)
+    requested = len(requests)
+    # At zoom 5, the map shows the tiles of another level.
+    m.set_view_state(zoom=5)
+    page_session.wait_for_timeout(2000)
+
+    assert len(requests) == requested
+    [text] = [output["text"] for output in layer._error_output.outputs]
+    assert DEVICE_LOST in text
+
+
+@pytest.mark.usefixtures("solara_test")
+def test_a_layer_after_a_lost_device_draws_on_a_new_device(page_session, tmp_path):
+    path = write_geotiff(tmp_path / "gradient.tif", gradient(3, 256, np.uint8))
+    first = true_color_layer(open_source(path))
+    m, _ = show(page_session, first)
+    assert wait_for_tiles(page_session, first) > 0
+    page_session.evaluate(LOSE_DEVICE, first.model_id)
+    wait_for_error(page_session, first, DEVICE_LOST)
+
+    second = true_color_layer(open_source(path))
+    m.layers = (second,)
+
+    assert wait_for_tiles(page_session, second) > 0

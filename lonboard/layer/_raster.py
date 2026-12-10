@@ -46,6 +46,7 @@ if TYPE_CHECKING:
 # These must be kept in sync with src/model/layer/raster.ts
 MSG_KIND = "raster-get-tile-data"
 MSG_KIND_CANCEL = f"{MSG_KIND}-cancel"
+MSG_KIND_ERROR = "raster-error"
 
 Tile_co = TypeVar("Tile_co", covariant=True)
 """Covariant generic type for type that FetchTile can return."""
@@ -107,6 +108,14 @@ def handle_anywidget_dispatch(
         task = widget._pending_tasks.pop(task_id, None)
         if task is not None:
             task.cancel()
+        return
+
+    # An error of the browser, such as a page with no WebGPU, which shows under the
+    # map.
+    if kind == MSG_KIND_ERROR:
+        message = msg.get("message")
+        if isinstance(message, str):
+            widget._error_output.append_stderr(message)
         return
 
     if kind != MSG_KIND:
