@@ -67,6 +67,16 @@ def gradient(count: int, size: int, dtype: type[np.generic]) -> NDArray:
     return ((band * 80 + y + 2 * x) % 256).astype(dtype)
 
 
+def pixel_names(size: int) -> NDArray[np.uint8]:
+    """Return three bands of `size` by `size` pixels whose values name each pixel.
+
+    The first band is the column of the pixel, the second its row, and the third a
+    mix of the two, each modulo 256.
+    """
+    y, x = np.indices((size, size))
+    return np.stack([x % 256, y % 256, (x * 7 + y * 13) % 256]).astype(np.uint8)
+
+
 def masked_quarter() -> tuple[NDArray[np.uint8], NDArray[np.bool_]]:
     """Return the bands and the mask of `cog_uint8_rgb_mask.tif` of geotiff-test-data.
 
