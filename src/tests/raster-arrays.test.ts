@@ -10,6 +10,7 @@ function replyOf(dtype: ArraysReply["arrays"][number]["dtype"]): ArraysReply {
     width: 2,
     height: 1,
     arrays: [{ name: "image", dtype, axes: ["y", "x", 2] }],
+    masks: [],
   };
 }
 
@@ -68,9 +69,23 @@ describe("decodeTileArrays", () => {
     expect(Array.from(image?.data ?? [])).toEqual(VALUES);
   });
 
-  it("refuses a reply with another number of buffers than arrays", () => {
+  it("gives each mask as a view of its buffer, after the arrays", () => {
+    const image = new Uint8Array(VALUES).buffer;
+    const mask = new Uint8Array([1, 0]).buffer;
+    const reply = { ...replyOf("uint8"), masks: [{ name: "mask" }] };
+
+    const tile = decodeTileArrays(reply, [
+      new DataView(image),
+      new DataView(mask),
+    ]);
+
+    expect(tile.masks.get("mask")?.buffer).toBe(mask);
+    expect(Array.from(tile.masks.get("mask") ?? [])).toEqual([1, 0]);
+  });
+
+  it("refuses a reply with another number of buffers than arrays and masks", () => {
     expect(() => decodeTileArrays(replyOf("uint8"), [])).toThrow(
-      "The reply has 1 arrays and 0 buffers",
+      "The reply has 1 arrays, 0 masks and 0 buffers",
     );
   });
 });
