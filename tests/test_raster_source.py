@@ -268,3 +268,41 @@ def test_arrays_reply_has_the_mask_of_the_tile_with_no_copy(tmp_path):
     # The first tile is in the masked quarter, where each pixel is not valid.
     assert np.shares_memory(np.asarray(tile_mask), tile.array.mask)
     assert not np.asarray(tile_mask).any()
+
+
+def test_an_expression_of_an_array_that_the_source_does_not_give_raises(tmp_path):
+    path = write_geotiff(tmp_path / "pixel.tif", gradient(3, 128, np.uint8))
+    source = open_source(path)
+    other = rx.input("other", dtype="uint8")
+
+    with pytest.raises(ValueError, match='reads the input "other"'):
+        RasterLayer(source, render_tile=rx.rgb(other, other, other))
+
+
+def test_an_expression_of_two_sources_raises(tmp_path):
+    data = gradient(3, 128, np.uint8)
+    first = open_source(write_geotiff(tmp_path / "first.tif", data))
+    second = open_source(write_geotiff(tmp_path / "second.tif", data))
+    first_red, _, first_blue = first.input()
+    _, second_green, _ = second.input()
+
+    with pytest.raises(ValueError, match="reads the tiles of one source only"):
+        RasterLayer(first, render_tile=rx.rgb(first_red, second_green, first_blue))
+
+
+@pytest.mark.parametrize(
+    "parts",
+    [
+        # The bytes of a pixel-interleaved file are not in this order
+        {"dims": [("band", 3), ("y", rx.Y), ("x", rx.X)]},
+        {"nodata": 7, "dims": [("y", rx.Y), ("x", rx.X), ("band", 3)]},
+        {"mask": "mask", "dims": [("y", rx.Y), ("x", rx.X), ("band", 3)]},
+    ],
+)
+def test_an_expression_of_the_array_with_other_parts_raises(tmp_path, parts):
+    path = write_geotiff(tmp_path / "pixel.tif", gradient(3, 128, np.uint8))
+    source = open_source(path)
+    red, green, blue = rx.input(input_of(source).name, dtype="uint8", **parts)
+
+    with pytest.raises(ValueError, match="and the source gives it with"):
+        RasterLayer(source, render_tile=rx.rgb(red, green, blue))

@@ -285,6 +285,8 @@ class RasterLayer(BaseLayer, Generic[T]):
         TypeError: If `source` is not a source, such as a `GeoTIFF` in place of a
             `GeoTIFFSource`. Also if `render_tile` is not a color of `rx.rgb` or
             `rx.rgba`, or if it has no `source`.
+        ValueError: If `render_tile` reads an array that `source` does not give,
+            such as the input of another source.
         ImportError: If raster-expr is not installed.
 
     """
@@ -368,6 +370,11 @@ class RasterLayer(BaseLayer, Generic[T]):
                 f"With a source, render_tile must be a color of rx.rgb or rx.rgba, not {type(render_tile).__name__!r}",
             )
 
+        # The error of an expression that does not fit its source comes at this line,
+        # before the browser gets the shader and before a tile loads.
+        program = Program(render_tile)
+        source._check_program(program)
+
         self._init_tiles(
             fetch_tile=source._fetch_tile,
             render_tile=source._tile_arrays,
@@ -377,7 +384,7 @@ class RasterLayer(BaseLayer, Generic[T]):
         super().__init__(
             _tile_matrix_set=source._tile_matrix_set,
             _crs=source._crs,
-            _shader=Program(render_tile).compile().to_json(),
+            _shader=program.compile().to_json(),
             **kwargs,
         )  # type: ignore
 
