@@ -108,7 +108,7 @@ def test_web_mercator_tiles_not_refetched_on_rerender(page_session):
         requests.append((x, y, z))
         return png
 
-    layer = RasterLayer(
+    layer = RasterLayer._from_tiles(
         _tileset=TileMatrixSetAdaptor(morecantile.tms.get("WebMercatorQuad")),
         _fetch_tile=fetch_tile,
         _render_tile=lambda data: EncodedImage(data=data, media_type="image/png"),
@@ -160,7 +160,7 @@ def test_affine_levels_tiles_render(page_session):
     def render_tile(tile: bytes) -> EncodedImage:
         return EncodedImage(data=tile, media_type="image/png")
 
-    layer = RasterLayer(
+    layer = RasterLayer._from_tiles(
         _tileset=AffineTileset([level], CRS.from_epsg(4326)),
         _fetch_tile=fetch_tile,
         _render_tile=render_tile,
