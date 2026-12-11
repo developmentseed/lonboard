@@ -301,24 +301,11 @@ export class RasterModel extends BaseLayerModel {
     });
   }
 
-  render():
-    | TileLayer
-    | RasterTileLayer<TileData | null>
-    | RasterTileLayer<TileRecord | null> {
-    const tileMatrixSet = this.tileMatrixSet;
-    const converters = this.converters;
-    if (tileMatrixSet && converters && this.shader) {
-      return this.renderExpression(
-        this.tilesetDescriptor(tileMatrixSet, converters),
-      );
-    }
-
-    if (tileMatrixSet && converters) {
-      return this.renderTileMatrixSet(
-        this.tilesetDescriptor(tileMatrixSet, converters),
-      );
-    }
-
+  /**
+   * Render the images of Python in the Web Mercator tile grid of deck.gl (the
+   * XYZ indexing of OSM), each tile with a `BitmapLayer`.
+   */
+  renderWebMercatorTiles(): TileLayer<TileData | null> {
     return new TileLayer<TileData | null>({
       ...this.baseLayerProps(),
       ...this.layerProps(),
@@ -345,6 +332,24 @@ export class RasterModel extends BaseLayerModel {
         });
       },
     });
+  }
+
+  render():
+    | TileLayer
+    | RasterTileLayer<TileData | null>
+    | RasterTileLayer<TileRecord | null> {
+    const tileMatrixSet = this.tileMatrixSet;
+    const converters = this.converters;
+    if (!tileMatrixSet || !converters) {
+      return this.renderWebMercatorTiles();
+    }
+
+    const tilesetDescriptor = this.tilesetDescriptor(tileMatrixSet, converters);
+    if (this.shader) {
+      return this.renderExpression(tilesetDescriptor);
+    }
+
+    return this.renderTileMatrixSet(tilesetDescriptor);
   }
 
   finalize(): void {
