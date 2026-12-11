@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
-import type { ArraysReply } from "../model/layer/raster-arrays.js";
-import { decodeTileArrays } from "../model/layer/raster-arrays.js";
+import type { ArraysReply } from "../model/layer/raster/arrays.js";
+import { decodeTileArrays } from "../model/layer/raster/arrays.js";
 
 /** A reply of one array of a 2 x 1 tile with two bands for each pixel. */
 function replyOf(dtype: ArraysReply["arrays"][number]["dtype"]): ArraysReply {
