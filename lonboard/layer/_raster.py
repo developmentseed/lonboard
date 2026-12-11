@@ -22,7 +22,7 @@ import lonboard.traits as t
 from lonboard._geoarrow.ops import Bbox, WeightedCentroid
 from lonboard.layer._base import BaseLayer
 from lonboard.raster import EncodedImage, RasterSource
-from lonboard.raster._source._base import TileArrays, _require_raster_expr
+from lonboard.raster._source import TileArrays, _require_raster_expr
 from lonboard.traits import ProjectionTrait, TileMatrixSetTrait
 
 if TYPE_CHECKING:
