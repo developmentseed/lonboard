@@ -118,7 +118,7 @@ def open_source(path: Path) -> COGSource:
 
 def true_color_layer(source: COGSource, **kwargs: Any) -> RasterLayer:
     red, green, blue = source.to_expr()
-    return RasterLayer(source, render_tile=rx.rgb(red, green, blue), **kwargs)
+    return RasterLayer(source, render=rx.rgb(red, green, blue), **kwargs)
 
 
 def show(
@@ -255,7 +255,7 @@ def test_expression_of_a_geotiff_draws_its_tiles(page_session, tmp_path):
     source = open_source(path)
     red, _, blue = source.to_expr()
     # The bands of the file are 1 outside of the top left quarter.
-    layer = RasterLayer(source, render_tile=rx.rgb(red * 200, 0, blue * 80))
+    layer = RasterLayer(source, render=rx.rgb(red * 200, 0, blue * 80))
     _, canvas = show(page_session, layer)
 
     assert wait_for_tiles(page_session, layer) > 0
@@ -272,7 +272,7 @@ def test_masked_quarter_of_a_geotiff_is_transparent(page_session, tmp_path):
     source = open_source(path)
     red, _, blue = source.to_expr()
     # The bands of the masked quarter are 0, which this color draws as black.
-    layer = RasterLayer(source, render_tile=rx.rgb(red * 200, 0, blue * 80))
+    layer = RasterLayer(source, render=rx.rgb(red * 200, 0, blue * 80))
     _, canvas = show(page_session, layer)
 
     assert wait_for_tiles(page_session, layer) > 0

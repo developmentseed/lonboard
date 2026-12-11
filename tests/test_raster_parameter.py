@@ -33,7 +33,7 @@ def threshold_layer(tmp_path: Path, threshold: rx.Parameter) -> RasterLayer:
     source = open_source(path)
     red, green, blue = source
     color = rx.rgb(rx.where(red > threshold, red, 0), green, blue)
-    return RasterLayer(source, render_tile=color)
+    return RasterLayer(source, render=color)
 
 
 def test_a_parameter_that_the_expression_does_not_use_raises(tmp_path):
@@ -58,7 +58,7 @@ def test_the_widget_has_the_slot_and_the_default_of_the_parameter(tmp_path):
     source = open_source(path)
     red, green, blue = source
     color = rx.rgb(rx.where(red * gain > threshold, red, 0), green, blue)
-    layer = RasterLayer(source, render_tile=color)
+    layer = RasterLayer(source, render=color)
 
     widget = layer.parameter(threshold)
     assert layer._program is not None
@@ -104,7 +104,7 @@ def integer_layer(tmp_path: Path, threshold: rx.Parameter) -> RasterLayer:
     source = open_source(path)
     red, green, blue = source
     above = red.astype(threshold.dtype) > threshold
-    return RasterLayer(source, render_tile=rx.rgb(rx.where(above, red, 0), green, blue))
+    return RasterLayer(source, render=rx.rgb(rx.where(above, red, 0), green, blue))
 
 
 def bool_layer(tmp_path: Path, show: rx.Parameter) -> RasterLayer:
@@ -112,7 +112,7 @@ def bool_layer(tmp_path: Path, show: rx.Parameter) -> RasterLayer:
     path = write_geotiff(tmp_path / "gradient.tif", gradient(3, 128, np.uint8))
     source = open_source(path)
     red, green, blue = source
-    return RasterLayer(source, render_tile=rx.rgb(rx.where(show, red, 0), green, blue))
+    return RasterLayer(source, render=rx.rgb(rx.where(show, red, 0), green, blue))
 
 
 def test_an_int32_parameter_takes_an_int(tmp_path):
@@ -175,9 +175,9 @@ def test_a_layer_of_a_callback_has_no_parameter(tmp_path):
     def render_tile(tile: Tile) -> EncodedImage | None:  # noqa: ARG001
         return None
 
-    layer = RasterLayer.from_geotiff(geotiff, render_tile=render_tile)
+    layer = RasterLayer.from_geotiff(geotiff, render=render_tile)
 
-    with pytest.raises(ValueError, match="render_tile callback"):
+    with pytest.raises(ValueError, match="render callback"):
         layer.parameter(rx.param(100.0))
 
 

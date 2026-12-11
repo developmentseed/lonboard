@@ -66,7 +66,7 @@ class COGSource(RasterSource["Tile"]):
 
     naip = COGSource(geotiff)
     red, green, blue, nir = naip
-    layer = RasterLayer(naip, render_tile=rx.rgb(nir, red, green))
+    layer = RasterLayer(naip, render=rx.rgb(nir, red, green))
     m = Map(layer)
     ```
     """

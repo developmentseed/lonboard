@@ -82,7 +82,7 @@ class FetchTile(Protocol[Tile_co]):
 
 
 class RenderTile(Protocol[Tile_contra]):
-    """Protocol for user-defined render_tile function."""
+    """Protocol for the user-defined `render` callback of `from_geotiff`."""
 
     def __call__(self, tile: Tile_contra) -> EncodedImage | None:
         """Render a tile.
@@ -263,9 +263,9 @@ class RasterLayer(BaseLayer, Generic[T]):
     This layer expects input such as Cloud-Optimized GeoTIFFs (COGs) that can be
     efficiently accessed by internal tiles.
 
-    The layer draws the images of a `render_tile` callback, which Python renders for
-    each tile, or an expression of a [source][lonboard.raster.RasterSource], which
-    the browser runs on the GPU for each tile.
+    The layer draws the images of a `render` callback, which Python renders for each
+    tile, or an expression of a [source][lonboard.raster.RasterSource], which the
+    browser runs on the GPU for each tile.
     """
 
     # Prevent garbage collection of async tasks before they complete.
@@ -286,7 +286,7 @@ class RasterLayer(BaseLayer, Generic[T]):
         source: RasterSource[T],
         /,
         *,
-        render_tile: Color,
+        render: Color,
         **kwargs: Unpack[RasterLayerKwargs],
     ) -> None:
         """Create a RasterLayer that draws an expression of a source.
@@ -313,7 +313,7 @@ class RasterLayer(BaseLayer, Generic[T]):
         geotiff = await GeoTIFF.open(path, store=store)
         naip = COGSource(geotiff)
         red, green, blue, nir = naip
-        layer = RasterLayer(naip, render_tile=rx.rgb(nir, red, green))
+        layer = RasterLayer(naip, render=rx.rgb(nir, red, green))
         m = Map(layer)
         ```
 
@@ -322,17 +322,17 @@ class RasterLayer(BaseLayer, Generic[T]):
                 [COGSource][lonboard.raster.COGSource].
 
         Keyword Args:
-            render_tile: The color of each pixel: an expression of the bands of
-                `source` that ends in `rx.rgb` or `rx.rgba` of
+            render: The color of each pixel: an expression of the bands of `source`
+                that ends in `rx.rgb` or `rx.rgba` of
                 [raster-expr](https://pypi.org/project/raster-expr/).
             kwargs: Other attributes of the layer, such as `opacity`.
 
         Raises:
             TypeError: If `source` is not a source, such as a `GeoTIFF` in place of a
-                `COGSource`. Also if `render_tile` is not a color of `rx.rgb` or
+                `COGSource`. Also if `render` is not a color of `rx.rgb` or
                 `rx.rgba`.
-            ValueError: If `render_tile` reads an array that `source` does not give,
-                such as the input of another source.
+            ValueError: If `render` reads an array that `source` does not give, such
+                as the input of another source.
             ImportError: If raster-expr is not installed.
 
         """
@@ -345,14 +345,14 @@ class RasterLayer(BaseLayer, Generic[T]):
         from raster_expr import Color
         from raster_expr.client import Program
 
-        if not isinstance(render_tile, Color):
+        if not isinstance(render, Color):
             raise TypeError(
-                f"render_tile must be a color of rx.rgb or rx.rgba, not {type(render_tile).__name__!r}",
+                f"render must be a color of rx.rgb or rx.rgba, not {type(render).__name__!r}",
             )
 
         # The error of an expression that does not fit its source comes at this line,
         # before the browser gets the shader and before a tile loads.
-        program = Program(render_tile)
+        program = Program(render)
         source._check_program(program)
         self._program = program
 
@@ -381,7 +381,7 @@ class RasterLayer(BaseLayer, Generic[T]):
         _center: tuple[float, float] | None = None,
         **kwargs: Unpack[RasterLayerKwargs],
     ) -> RasterLayer[T]:
-        """Make a layer that draws the images of a `render_tile` callback.
+        """Make a layer that draws the images of a `render` callback.
 
         `from_geotiff` and `from_pmtiles` make their layer with this function.
         """
@@ -391,7 +391,7 @@ class RasterLayer(BaseLayer, Generic[T]):
             output = _render_tile(tile)
             if output is not None and not isinstance(output, EncodedImage):
                 raise TypeError(
-                    f"render_tile must return an EncodedImage or None, not {type(output).__name__!r}",
+                    f"render must return an EncodedImage or None, not {type(output).__name__!r}",
                 )
 
             return output
@@ -452,7 +452,7 @@ class RasterLayer(BaseLayer, Generic[T]):
 
         threshold = rx.param(100.0)
         red, green, blue, nir = naip
-        layer = RasterLayer(naip, render_tile=rx.rgb(rx.where(nir > threshold, nir, 0), red, green))
+        layer = RasterLayer(naip, render=rx.rgb(rx.where(nir > threshold, nir, 0), red, green))
 
         slider = FloatSlider(value=100.0, min=0.0, max=255.0)
         jsdlink((slider, "value"), (layer.parameter(threshold), "value"))
@@ -471,12 +471,12 @@ class RasterLayer(BaseLayer, Generic[T]):
         Raises:
             TypeError: If `parameter` is not a parameter of raster-expr.
             ValueError: If the expression of this layer does not use `parameter`, or
-                if this layer draws the images of a `render_tile` callback.
+                if this layer draws the images of a `render` callback.
 
         """
         if self._program is None:
             raise ValueError(
-                "This layer draws the images of a render_tile callback, which has no parameter",
+                "This layer draws the images of a render callback, which has no parameter",
             )
 
         slot = self._program.slot_of(parameter)
@@ -575,7 +575,7 @@ class RasterLayer(BaseLayer, Generic[T]):
             return buffer
 
         def render_tile(tile: Buffer | None) -> EncodedImage | None:
-            """Render a tile using the user-provided render_tile function."""
+            """Return a tile of the archive as an image of its media type."""
             if tile is None:
                 return None
 
@@ -610,7 +610,7 @@ class RasterLayer(BaseLayer, Generic[T]):
         geotiff: GeoTIFF,
         /,
         *,
-        render_tile: RenderTile[Tile],
+        render: RenderTile[Tile],
         **kwargs: Unpack[RasterLayerKwargs],
     ) -> RasterLayer[Tile]:
         """Create a RasterLayer from a GeoTIFF instance from [Async-GeoTIFF].
@@ -625,26 +625,26 @@ class RasterLayer(BaseLayer, Generic[T]):
             geotiff: A GeoTIFF instance from [Async-GeoTIFF]. Refer to the [Async-GeoTIFF] documentation for how to create a GeoTIFF from various input sources.
 
         Keyword Args:
-            render_tile: A callback to transform a [Tile][async_geotiff.Tile] into a PNG-formatted image. The callback must return an [EncodedImage][lonboard.raster.EncodedImage] instance.
+            render: A callback to transform a [Tile][async_geotiff.Tile] into a PNG-formatted image. The callback must return an [EncodedImage][lonboard.raster.EncodedImage] instance.
 
                 Keep in mind that an [`async_geotiff.RasterArray`][async_geotiff.RasterArray] stores pixel data in "band-major" order, meaning that the shape is (bands, height, width). You'll usually need to transpose the array to (height, width, bands) before converting to PNG. You can use the [async_geotiff.utils.reshape_as_image][async_geotiff.utils.reshape_as_image] utility function to do this.
 
-                Also keep in mind that the tile data is not necessarily in visual RGBA format, so you may need to do some processing in `render_tile` to convert it to RGBA. For example, you might need to apply a color map to a single-band raster, or handle alpha compositing if the GeoTIFF has an alpha channel.
+                Also keep in mind that the tile data is not necessarily in visual RGBA format, so you may need to do some processing in `render` to convert it to RGBA. For example, you might need to apply a color map to a single-band raster, or handle alpha compositing if the GeoTIFF has an alpha channel.
             kwargs: parameters passed on to `__init__`
 
         Raises:
-            TypeError: If `render_tile` is not a callback, such as a color of
+            TypeError: If `render` is not a callback, such as a color of
                 raster-expr, which draws with `RasterLayer(COGSource(geotiff),
-                render_tile=...)`.
+                render=...)`.
 
         Returns:
             A new RasterLayer instance.
 
         """
         # A color of raster-expr is not a callback: it draws with a source.
-        if not callable(render_tile):
+        if not callable(render):
             raise TypeError(
-                "render_tile of from_geotiff is a callback that renders a tile. To draw an expression, use RasterLayer(COGSource(geotiff), render_tile=...)",
+                "render of from_geotiff is a callback that renders a tile. To draw an expression, use RasterLayer(COGSource(geotiff), render=...)",
             )
 
         from async_geotiff.tms import generate_tms
@@ -672,7 +672,7 @@ class RasterLayer(BaseLayer, Generic[T]):
             _tile_matrix_set=tms,
             _crs=geotiff.crs,
             _fetch_tile=geotiff_fetch_tile,
-            _render_tile=render_tile,
+            _render_tile=render,
             # min_zoom=0,
             # max_zoom=len(tms.tileMatrices) - 1,
             _bounds=Bbox(*wgs84_bounds),
@@ -689,8 +689,8 @@ class RasterLayer(BaseLayer, Generic[T]):
     _shader = t.Unicode(allow_none=True, default_value=None)
     """The JSON text of the shader that the browser runs on each tile.
 
-    `None` for a layer that draws the images of a `render_tile` callback. The browser
-    reads it when it makes the layer, and does not follow a later change.
+    `None` for a layer that draws the images of a `render` callback. The browser reads
+    it when it makes the layer, and does not follow a later change.
     """
 
     _parameters = t.VariableLengthTuple(Instance(ParameterWidget)).tag(

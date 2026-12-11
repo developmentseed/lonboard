@@ -35,7 +35,7 @@ Three simple steps:
 
 1. [Open a `GeoTIFF`][async_geotiff.GeoTIFF.open] using [Async-GeoTIFF] and [Obstore].
 2. Create a _render function_ that converts [`Tile`s][async_geotiff.Tile] loaded on demand from the GeoTIFF to PNG, JPEG, or WebP images. This gives you full control for how you want to render the image data.
-3. Pass the `GeoTIFF` and the render function (as the `render_tile` parameter) to [`RasterLayer.from_geotiff`][lonboard.RasterLayer.from_geotiff] and, voilà! Your COG is on the map!
+3. Pass the `GeoTIFF` and the render function (as the `render` parameter) to [`RasterLayer.from_geotiff`][lonboard.RasterLayer.from_geotiff] and, voilà! Your COG is on the map!
 
 [Async-GeoTIFF]: https://developmentseed.org/async-geotiff/latest/
 [Obstore]: https://developmentseed.org/obstore/latest/
@@ -64,7 +64,7 @@ Any credentials you use to load files never leave your Python environment and ar
 
 ### No need to deploy and host a tile server
 
-With the [`render_tile` callback][lonboard.RasterLayer.from_geotiff], you're effectively creating your own tile server through Lonboard. As you pan around the map, Lonboard automatically calls `render_tile` as it fetches more data from the COG.
+With the [`render` callback][lonboard.RasterLayer.from_geotiff], you're effectively creating your own tile server through Lonboard. As you pan around the map, Lonboard automatically calls `render` as it fetches more data from the COG.
 
 This is akin to what a tile server like [Titiler] is doing, but this happens in your own Python environment instead of deploying a separate server. And unlike Titiler, no raster warping is needed because reprojection happens automatically in the browser.
 
@@ -111,7 +111,7 @@ geotiff = await GeoTIFF.open(cog_path, store=store)
 
 
 # Define our render callback. It must return an instance of `EncodedImage`.
-def render_tile(tile: Tile) -> EncodedImage:
+def render(tile: Tile) -> EncodedImage:
     """Convert the array data from the GeoTIFF to an RGB PNG."""
 
     # Reshape from (bands, height, width) to (height, width, bands)
@@ -127,7 +127,7 @@ def render_tile(tile: Tile) -> EncodedImage:
     return EncodedImage(data=buf.getvalue(), media_type="image/png")
 
 # Create a RasterLayer and put it on a map
-layer = RasterLayer.from_geotiff(geotiff, render_tile=render_tile)
+layer = RasterLayer.from_geotiff(geotiff, render=render)
 m = Map(layer)
 m
 ```
@@ -136,9 +136,9 @@ Voilà here's the COG displayed:
 
 ![](../../assets/initial-cog-example.jpg)
 
-### Debugging `render_tile`
+### Debugging `render`
 
-If you're having problems with `render_tile` raising exceptions (which should print in red below the map instance) or the COG isn't rendering as you expect, you can debug `render_tile` in isolation.
+If you're having problems with `render` raising exceptions (which should print in red below the map instance) or the COG isn't rendering as you expect, you can debug `render` in isolation.
 
 First, use [`GeoTIFF.fetch_tile`][async_geotiff.GeoTIFF.fetch_tile] to load one tile from your GeoTIFF into memory. In this case, we load the top-left tile from the COG.
 
@@ -146,13 +146,13 @@ First, use [`GeoTIFF.fetch_tile`][async_geotiff.GeoTIFF.fetch_tile] to load one 
 tile = await geotiff.fetch_tile(0, 0)
 ```
 
-Now, pass the `tile` into your `render_tile` callback:
+Now, pass the `tile` into your `render` callback:
 
 ```py
-render_tile(tile)
+render(tile)
 ```
 
-The result of `render_tile` (which must be an [`EncodedImage`][lonboard.raster.EncodedImage]) should automatically display.
+The result of `render` (which must be an [`EncodedImage`][lonboard.raster.EncodedImage]) should automatically display.
 
 ![](../../assets/raster-tile-debug.jpg)
 
@@ -180,8 +180,8 @@ This implementation relies heavily on the [Async-GeoTIFF] Python library. In fac
 - When you pan the map, deck.gl and deck.gl-raster decide which COG tiles should be loaded for the current viewport.
 - Lonboard's frontend code forwards those tile requests on to Python using the [Jupyter communication mechanism](https://jupyter-client.readthedocs.io/en/latest/messaging.html#).
 - Lonboard's Python code calls [`GeoTIFF.fetch_tile`][async_geotiff.GeoTIFF.fetch_tile] to _asynchronously_ fetch data for each tile index.
-- When [`GeoTIFF.fetch_tile`][async_geotiff.GeoTIFF.fetch_tile] has finished loading a tile, that's passed as input to the user's `render_tile` function.
-- The result of `render_tile` is passed _back_ to the frontend via Jupyter and rendered to screen with deck.gl and deck.gl-raster.
+- When [`GeoTIFF.fetch_tile`][async_geotiff.GeoTIFF.fetch_tile] has finished loading a tile, that's passed as input to the user's `render` function.
+- The result of `render` is passed _back_ to the frontend via Jupyter and rendered to screen with deck.gl and deck.gl-raster.
 
 But why fetch data through Python instead of directly from the browser? A couple reasons:
 
@@ -232,6 +232,6 @@ Soon we'll start work in deck.gl-raster on integrating with [GeoZarr] to generic
 
 ### Client-side rendering
 
-Today's release sets the groundwork for rendering COGs in Lonboard, but rendering is still "server-side" in your `render_tile` callback.
+Today's release sets the groundwork for rendering COGs in Lonboard, but rendering is still "server-side" in your `render` callback.
 
 In the future, you'll be able to pass raw GeoTIFF data to the browser to customize rendering on the fly, apply pixel filtering dynamically, and animate over time series.

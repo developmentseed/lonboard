@@ -83,7 +83,7 @@ def threshold_layer(source: COGSource, threshold: rx.Parameter) -> RasterLayer:
     """Return a layer that draws the red band where it is above `threshold`."""
     red, green, blue = source
     color = rx.rgb(rx.where(red > threshold, red, 0), green, blue)
-    return RasterLayer(source, render_tile=color)
+    return RasterLayer(source, render=color)
 
 
 def integer_threshold_layer(
@@ -93,7 +93,7 @@ def integer_threshold_layer(
     """Return a layer that draws the red band where it is above an integer `threshold`."""
     red, green, blue = source
     above = red.astype(threshold.dtype) > threshold
-    return RasterLayer(source, render_tile=rx.rgb(rx.where(above, red, 0), green, blue))
+    return RasterLayer(source, render=rx.rgb(rx.where(above, red, 0), green, blue))
 
 
 def threshold_color(data: NDArray[np.uint8], threshold: float) -> NDArray[np.uint8]:
@@ -527,7 +527,7 @@ def test_a_checkbox_moves_a_bool_parameter(page_session, tmp_path):
     red, green, blue = source
     show_red = rx.param(True)
     color = rx.rgb(rx.where(show_red, red, 0), green, blue)
-    layer = RasterLayer(source, render_tile=color)
+    layer = RasterLayer(source, render=color)
     checkbox = Checkbox(value=True)
     jsdlink((checkbox, "value"), (layer.parameter(show_red), "value"))
     show(page_session, layer)
@@ -579,7 +579,7 @@ def test_one_slider_moves_a_parameter_of_two_layers(page_session, tmp_path):
         rx.where(green > threshold, green, 0),
         blue,
     )
-    second = RasterLayer(second_source, render_tile=color)
+    second = RasterLayer(second_source, render=color)
     slider = FloatSlider(value=100.0, min=0.0, max=255.0)
     for layer in (first, second):
         jsdlink((slider, "value"), (layer.parameter(threshold), "value"))
