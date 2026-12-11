@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import traceback
-import warnings
 from contextlib import redirect_stderr, redirect_stdout
 from importlib.metadata import version
 from typing import (
@@ -611,8 +610,7 @@ class RasterLayer(BaseLayer, Generic[T]):
         geotiff: GeoTIFF,
         /,
         *,
-        render: RenderTile[Tile] | None = None,
-        render_tile: RenderTile[Tile] | None = None,
+        render: RenderTile[Tile],
         **kwargs: Unpack[RasterLayerKwargs],
     ) -> RasterLayer[Tile]:
         """Create a RasterLayer from a GeoTIFF instance from [Async-GeoTIFF].
@@ -632,43 +630,17 @@ class RasterLayer(BaseLayer, Generic[T]):
                 Keep in mind that an [`async_geotiff.RasterArray`][async_geotiff.RasterArray] stores pixel data in "band-major" order, meaning that the shape is (bands, height, width). You'll usually need to transpose the array to (height, width, bands) before converting to PNG. You can use the [async_geotiff.utils.reshape_as_image][async_geotiff.utils.reshape_as_image] utility function to do this.
 
                 Also keep in mind that the tile data is not necessarily in visual RGBA format, so you may need to do some processing in `render` to convert it to RGBA. For example, you might need to apply a color map to a single-band raster, or handle alpha compositing if the GeoTIFF has an alpha channel.
-            render_tile: Deprecated. The old name of `render`, which Lonboard 0.19
-                removes.
             kwargs: parameters passed on to `__init__`
 
         Raises:
             TypeError: If `render` is not a callback, such as a color of
                 raster-expr, which draws with `RasterLayer(COGSource(geotiff),
-                render=...)`. Also if neither `render` nor `render_tile` is given,
-                or if both are given.
+                render=...)`.
 
         Returns:
             A new RasterLayer instance.
 
         """
-        match render, render_tile:
-            # Neither name: no callback.
-            case None, None:
-                raise TypeError(
-                    "from_geotiff() missing 1 required keyword-only argument: 'render'",
-                )
-            # render only.
-            case _, None:
-                pass
-            # render_tile only, the name in Lonboard 0.17, which works with a warning.
-            case None, _:
-                warnings.warn(
-                    "render_tile is the old name of render, and Lonboard 0.19 removes it. Use render.",
-                    DeprecationWarning,
-                    stacklevel=2,
-                )
-                render = render_tile
-            # Both names.
-            case _:
-                raise TypeError(
-                    "Give render only: render_tile is the old name of render",
-                )
-
         # A color of raster-expr is not a callback: it draws with a source.
         if not callable(render):
             raise TypeError(

@@ -280,51 +280,6 @@ def test_from_geotiff_takes_a_callback(tmp_path):
     assert layer._shader is None
 
 
-def test_from_geotiff_takes_the_old_name_of_render_with_a_warning(tmp_path):
-    path = write_geotiff(tmp_path / "pixel.tif", gradient(3, 128, np.uint8))
-    image = EncodedImage(data=b"an image", media_type="image/png")
-
-    with pytest.warns(DeprecationWarning, match=r"Use render\.") as record:
-        layer = RasterLayer.from_geotiff(
-            open_geotiff(path),
-            render_tile=lambda _: image,
-        )
-
-    # The warning points at the line of the call, so that Jupyter shows it.
-    assert [warning.filename for warning in record] == [__file__]
-    response, buffers, _ = reply_of_first_tile(layer)
-    assert (response["type"], buffers) == ("encoded-image", [b"an image"])
-
-
-def test_from_geotiff_refuses_render_and_its_old_name_together(tmp_path):
-    path = write_geotiff(tmp_path / "pixel.tif", gradient(3, 128, np.uint8))
-
-    def render_tile(tile: Tile) -> EncodedImage | None:  # noqa: ARG001
-        return None
-
-    with pytest.raises(TypeError, match="render_tile is the old name of render"):
-        RasterLayer.from_geotiff(
-            open_geotiff(path),
-            render=render_tile,
-            render_tile=render_tile,
-        )
-
-
-def test_from_geotiff_with_no_callback_names_render(tmp_path):
-    path = write_geotiff(tmp_path / "pixel.tif", gradient(3, 128, np.uint8))
-
-    with pytest.raises(TypeError, match="required keyword-only argument: 'render'"):
-        RasterLayer.from_geotiff(open_geotiff(path))
-
-
-def test_a_layer_of_a_source_does_not_take_the_old_name_of_render(tmp_path):
-    path = write_geotiff(tmp_path / "pixel.tif", gradient(3, 128, np.uint8))
-    source = open_source(path)
-
-    with pytest.raises(TypeError, match="required keyword-only argument: 'render'"):
-        RasterLayer(source, render_tile=true_color(source))  # type: ignore[call-arg]
-
-
 def test_an_expression_with_no_raster_expr_says_how_to_install_it(
     tmp_path,
     monkeypatch,
