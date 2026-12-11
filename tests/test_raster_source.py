@@ -36,7 +36,7 @@ def true_color(source: COGSource) -> rx.Color:
     A band of a color is a `uint32`, so each band has a cast, which a band of a
     float needs.
     """
-    red, green, blue = (band.astype("uint32") for band in source.input())
+    red, green, blue = (band.astype("uint32") for band in source.to_expr())
     return rx.rgb(red, green, blue)
 
 
@@ -114,7 +114,7 @@ def test_indexing_and_unpacking_a_source_give_the_bands_of_its_input(tmp_path):
     colors = [
         rx.rgb(source[0], source[1], source[2]),
         rx.rgb(red, green, blue),
-        rx.rgb(*source.input()),
+        rx.rgb(*source.to_expr()),
     ]
     shaders = {Program(color).compile().to_json() for color in colors}
     assert len(shaders) == 1
@@ -124,8 +124,8 @@ def test_the_inputs_of_two_sources_are_two_arrays(tmp_path):
     data = gradient(3, 128, np.uint8)
     first = open_source(write_geotiff(tmp_path / "first.tif", data))
     second = open_source(write_geotiff(tmp_path / "second.tif", data))
-    first_red, _, _ = first.input()
-    second_red, _, _ = second.input()
+    first_red, _, _ = first.to_expr()
+    second_red, _, _ = second.to_expr()
 
     program = Program(rx.rgb(first_red, second_red, first_red))
     assert len(program.inputs) == 2
@@ -150,8 +150,8 @@ def test_the_inputs_of_two_sources_have_two_masks(tmp_path):
     data, mask = masked_quarter()
     first = open_source(write_geotiff(tmp_path / "first.tif", data, mask=mask))
     second = open_source(write_geotiff(tmp_path / "second.tif", data, mask=mask))
-    first_red, _, _ = first.input()
-    second_red, _, _ = second.input()
+    first_red, _, _ = first.to_expr()
+    second_red, _, _ = second.to_expr()
 
     program = Program(rx.rgb(first_red, second_red, first_red))
     assert len({image.mask for image in program.inputs.values()}) == 2
@@ -246,7 +246,7 @@ def test_shader_trait_holds_the_compiled_expression(tmp_path):
 def test_render_tile_of_a_source_must_be_a_color(tmp_path):
     path = write_geotiff(tmp_path / "pixel.tif", gradient(3, 128, np.uint8))
     source = open_source(path)
-    red, _, _ = source.input()
+    red, _, _ = source.to_expr()
 
     with pytest.raises(TypeError, match=r"rx\.rgb"):
         RasterLayer(source, render_tile=red.astype("float32"))
@@ -290,7 +290,7 @@ def test_an_expression_with_no_raster_expr_says_how_to_install_it(
     monkeypatch.setitem(sys.modules, "raster_expr", None)
 
     with pytest.raises(ImportError, match=r"pip install 'lonboard\[raster\]'"):
-        source.input()
+        source.to_expr()
     with pytest.raises(ImportError, match=r"pip install 'lonboard\[raster\]'"):
         RasterLayer(source, render_tile=color)
 
@@ -355,8 +355,8 @@ def test_an_expression_of_two_sources_raises(tmp_path):
     data = gradient(3, 128, np.uint8)
     first = open_source(write_geotiff(tmp_path / "first.tif", data))
     second = open_source(write_geotiff(tmp_path / "second.tif", data))
-    first_red, _, first_blue = first.input()
-    _, second_green, _ = second.input()
+    first_red, _, first_blue = first.to_expr()
+    _, second_green, _ = second.to_expr()
 
     with pytest.raises(ValueError, match="reads the tiles of one source only"):
         RasterLayer(first, render_tile=rx.rgb(first_red, second_green, first_blue))
