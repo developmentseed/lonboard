@@ -14,6 +14,7 @@ import {
   TileMatrixSetAdaptor,
 } from "@developmentseed/deck.gl-raster";
 import type { TileMatrixSet } from "@developmentseed/morecantile";
+import type { Pipeline } from "@developmentseed/raster-expr-webgpu-runtime";
 import {
   createParameterValues,
   createPipeline,
@@ -23,6 +24,10 @@ import memoizeOne from "memoize-one";
 import proj4 from "proj4";
 import type { Converter, PROJJSONDefinition } from "proj4/dist/lib/core.js";
 import { gpuDevice, WebGpuUnavailableError } from "../../../gpu/device.js";
+import {
+  ShaderRefusedError,
+  shaderReport,
+} from "../../../gpu/raster/shader-report.js";
 import type { TileRecord } from "../../../gpu/raster/tile-runner.js";
 import { TileRunner } from "../../../gpu/raster/tile-runner.js";
 import { omitUndefined } from "../../../util.js";
@@ -286,11 +291,11 @@ export class RasterModel extends BaseLayerModel {
       error instanceof WebGpuUnavailableError ? error.message : String(error);
 
     // A shader of raster-expr that WebGPU refuses is a bug of raster-expr, so
-    // the text says where to report it. The runtime gives this error no class
-    // of its own, so its first words tell it from each other error.
-    if (message.includes("WebGPU rejected the compute shader")) {
-      message +=
-        "\n\nA shader of raster-expr must not get this error. Report it, with the text above, at https://github.com/developmentseed/raster-expr/issues/new";
+    // the text says where to report it, and Python shows the report after it.
+    let report: string | undefined;
+    if (error instanceof ShaderRefusedError) {
+      message = `${error.message}\n\nA shader of raster-expr must not get this error. Report it at https://github.com/developmentseed/raster-expr/issues/new, with all of the text here.`;
+      report = error.report;
     }
 
     if (this.reportedErrors.has(message)) {
@@ -298,13 +303,41 @@ export class RasterModel extends BaseLayerModel {
     }
 
     this.reportedErrors.add(message);
-    this.model.send({ kind: MSG_KIND_ERROR, message });
+    this.model.send(omitUndefined({ kind: MSG_KIND_ERROR, message, report }));
+  }
+
+  /**
+   * Make the pipeline of a shader. A shader that WebGPU refuses gives a
+   * {@link ShaderRefusedError}, with the text for a bug report.
+   */
+  private async makePipeline(
+    device: GPUDevice,
+    shader: string,
+  ): Promise<Pipeline> {
+    try {
+      return await createPipeline(device, JSON.parse(shader));
+    } catch (error) {
+      // The runtime gives this error no class of its own, so its first words
+      // tell it from each other error.
+      const message = String(error);
+      if (!message.includes("WebGPU rejected the compute shader")) {
+        throw error;
+      }
+
+      throw new ShaderRefusedError(
+        message,
+        shaderReport(shader, {
+          userAgent: navigator.userAgent,
+          adapter: device.adapterInfo,
+        }),
+      );
+    }
   }
 
   /** Make the runner of a shader, on the WebGPU device of the page. */
   private async makeTileRunner(shader: string): Promise<TileRunner> {
     const device = await gpuDevice();
-    const pipeline = await createPipeline(device, JSON.parse(shader));
+    const pipeline = await this.makePipeline(device, shader);
     const values = createParameterValues(pipeline);
     const runner = new TileRunner(device, { pipeline, values });
     this.tileRunner = runner;

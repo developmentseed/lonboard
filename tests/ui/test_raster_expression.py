@@ -18,6 +18,7 @@ from obstore.store import LocalStore
 from PIL import Image
 from test_utils import setup_map_widget
 
+import lonboard
 from lonboard import Map, RasterLayer
 from lonboard.raster import COGSource
 from tests.geotiff_files import (
@@ -461,6 +462,15 @@ def test_a_shader_that_webgpu_refuses_shows_its_error_under_the_map(
     assert RASTER_EXPR_NEW_ISSUE in shown
     assert page_session.evaluate(TILE_COUNT, layer.model_id) == 0
 
+    # The report for the issue: the versions from Python, and then the browser, the
+    # GPU and the shader from the page. The WGSL has its line breaks.
+    report = shown.split(RASTER_EXPR_NEW_ISSUE, 1)[1]
+    assert f"Versions: lonboard {lonboard.__version__}, raster-expr " in report
+    assert "\nBrowser: Mozilla/" in report
+    assert "\nGPU: " in report
+    assert f'"name":"{shader["inputs"][0]["name"]}"' in report
+    assert f"\nWGSL:\n{shader['wgsl']}" in report
+
 
 @pytest.mark.usefixtures("solara_test")
 def test_a_shader_of_another_form_shows_the_error_of_the_runtime_under_the_map(
@@ -476,6 +486,7 @@ def test_a_shader_of_another_form_shows_the_error_of_the_runtime_under_the_map(
     shown = wait_for_error(page_session, layer, "TypeError")
     assert 'TypeError: The output of the shader is "hsv"' in shown
     assert RASTER_EXPR_NEW_ISSUE not in shown
+    assert "WGSL:" not in shown
     assert page_session.evaluate(TILE_COUNT, layer.model_id) == 0
 
 

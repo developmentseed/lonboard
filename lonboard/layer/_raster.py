@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import traceback
 from contextlib import redirect_stderr, redirect_stdout
+from importlib.metadata import version
 from typing import (
     TYPE_CHECKING,
     Any,
@@ -20,6 +21,7 @@ from pyproj.transformer import Transformer
 
 import lonboard.traits as t
 from lonboard._geoarrow.ops import Bbox, WeightedCentroid
+from lonboard._version import __version__
 from lonboard.layer._base import BaseLayer
 from lonboard.raster import EncodedImage, RasterSource
 from lonboard.raster._source import TileArrays, _require_raster_expr
@@ -116,6 +118,12 @@ def handle_anywidget_dispatch(
     if kind == MSG_KIND_ERROR:
         message = msg.get("message")
         if isinstance(message, str):
+            # For an error that is a bug, the browser sends what a bug report needs
+            # from it, and the versions of the Python packages go before that.
+            report = msg.get("report")
+            if isinstance(report, str):
+                message = f"{message}\n\n{_versions()}\n{report}"
+
             widget._error_output.append_stderr(message)
         return
 
@@ -232,6 +240,11 @@ def _send_tile_arrays(widget: RasterLayer, msg_id: str, tile: TileArrays) -> Non
             *(_bytes_of(mask.data) for mask in tile.masks),
         ],
     )
+
+
+def _versions() -> str:
+    """Return the versions of Lonboard and of raster-expr, as one line of a bug report."""
+    return f"Versions: lonboard {__version__}, raster-expr {version('raster-expr')}"
 
 
 def _bytes_of(array: NDArray[Any]) -> NDArray[np.uint8]:
