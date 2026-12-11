@@ -49,7 +49,10 @@ class TileMask:
     """The name of the mask that an input of the expression has."""
 
     data: NDArray[np.uint8]
-    """One byte for each pixel, C-contiguous: 0 where the pixel is not valid."""
+    """One byte for each pixel, C-contiguous: 0 where the pixel is not valid.
+
+    This is the sense of GDAL and rasterio. `numpy.ma` has the opposite sense.
+    """
 
 
 @dataclass(frozen=True)
