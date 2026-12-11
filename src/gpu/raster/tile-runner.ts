@@ -11,7 +11,6 @@ import {
 import type {
   ArrayWithAxes,
   Color,
-  CompiledShader,
   ParameterValues,
   Pipeline,
   TileInputs,
@@ -19,7 +18,6 @@ import type {
 } from "@developmentseed/raster-expr-webgpu-runtime";
 import {
   createParameterValues,
-  createPipeline,
   dispatch,
   readBackColors,
   uploadInputs,
@@ -174,15 +172,14 @@ export class TileRunner {
   };
 
   /**
-   * Make the pipeline of a shader on the device of the runtime, with the
-   * default value of each parameter, and a runner of it.
+   * Make a runner of the pipeline of a shader on the device of the runtime,
+   * with the default value of each parameter.
    */
-  static async create(
+  static create(
     device: GPUDevice,
-    shader: CompiledShader,
+    pipeline: Pipeline,
     listener: RunnerListener,
-  ): Promise<TileRunner> {
-    const pipeline = await createPipeline(device, shader);
+  ): TileRunner {
     const values = createParameterValues(pipeline);
     const runner = new TileRunner(device, { pipeline, values }, listener);
     runner.counters.pipelines += 1;
