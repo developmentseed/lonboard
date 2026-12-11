@@ -301,6 +301,29 @@ def test_a_change_during_a_pass_draws_the_newest_expression(page_session, tmp_pa
 
 
 @pytest.mark.usefixtures("solara_test")
+def test_a_pipeline_of_an_older_value_that_is_ready_last_draws_nothing(
+    page_session,
+    tmp_path,
+):
+    page_session.evaluate(SLOW_NEXT_PIPELINE)
+    source = gradient_source(tmp_path)
+    layer = RasterLayer(source, render=solid(source, OLD_COLOR))
+    show(page_session, layer)
+    tiles = wait_for_tiles(page_session, layer)
+
+    # The pipeline of the first new value is ready 3 s after it, and the pipeline of
+    # the second new value at once.
+    page_session.evaluate("() => { window.__slowPipeline = true; }")
+    layer.render = solid(source, NEW_COLOR)
+    page_session.wait_for_timeout(300)
+    newest = (40, 40, 200)
+    layer.render = solid(source, newest)
+    page_session.wait_for_timeout(4000)
+
+    assert check_colors(page_session, layer, source, solid_colors(newest)) == tiles
+
+
+@pytest.mark.usefixtures("solara_test")
 def test_a_tile_that_loads_during_the_change_draws_the_new_expression(
     page_session,
     tmp_path,
