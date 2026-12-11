@@ -12,6 +12,7 @@ if TYPE_CHECKING:
     from numpy.typing import NDArray
     from pyproj import CRS
     from raster_expr import Expr
+    from raster_expr.client import Input, Program
 
     from lonboard._geoarrow.ops import Bbox
 
@@ -126,6 +127,29 @@ class RasterSource(ABC, Generic[T]):
         return len(self.to_expr())
 
     @abstractmethod
+    def _inputs(self) -> dict[str, Input]:
+        """Return each array of this source, as a program reads it, by its name."""
+
+    def _check_program(self, program: Program) -> None:
+        """Raise a `ValueError` if `program` reads an array that this source does not give.
+
+        Such an array is the array of another source, or an input of `rx.input` with
+        another name or other parts. The page would draw no tile for it, or wrong
+        colors for another nodata value.
+        """
+        arrays = self._inputs()
+        for name, array in program.inputs.items():
+            given = arrays.get(name)
+            if given is None:
+                raise ValueError(
+                    f'The expression reads the array "{name}", which this source does not give: the array of another source, or an input of rx.input. An expression of one layer reads the tiles of one source only.',
+                )
+            if array != given:
+                raise ValueError(
+                    f'The expression reads the array "{name}" with {_describe(array)}, and the source gives it with {_describe(given)}',
+                )
+
+    @abstractmethod
     async def _fetch_tile(self, x: int, y: int, z: int) -> T:
         """Fetch the tile at column `x` and row `y` of the level `z` of the grid."""
 
@@ -143,3 +167,14 @@ def _require_raster_expr() -> None:
             "An expression of a RasterLayer needs the package raster-expr.\n"
             "Run `pip install 'lonboard[raster]'`.",
         ) from error
+
+
+def _describe(array: Input) -> str:
+    """Return the parts of an array, as the keywords of `rx.input` give them."""
+    import raster_expr as rx
+
+    dims = ", ".join(
+        f'("{name}", {"rx.Y" if axis is rx.Y else "rx.X" if axis is rx.X else axis})'
+        for name, axis in array.dims
+    )
+    return f'dtype="{array.dtype}", nodata={array.nodata!r}, mask={array.mask!r}, dims=[{dims}]'

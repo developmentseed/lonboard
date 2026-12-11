@@ -19,6 +19,7 @@ from lonboard.raster._source._base import (
 if TYPE_CHECKING:
     from async_geotiff import GeoTIFF, Overview, Tile
     from raster_expr import Expr
+    from raster_expr.client import Input
 
 
 Dimension = Literal["y", "x", "band"]
@@ -164,6 +165,14 @@ class COGSource(RasterSource["Tile"]):
             mask=self._mask_name if self._has_mask else None,
             dims=dims,
         )
+
+    def _inputs(self) -> dict[str, Input]:
+        from raster_expr.client import Program
+
+        # A program gives each array that it reads as an `Input`. One band of the
+        # input of this source is a plane, which is a program of its own.
+        band = self.to_expr()[0].astype("float32")
+        return Program(band).inputs
 
     async def _fetch_tile(self, x: int, y: int, z: int) -> Tile:
         return await self._images[z].fetch_tile(x, y, boundless=False)
