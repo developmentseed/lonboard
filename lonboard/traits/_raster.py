@@ -146,7 +146,7 @@ class RasterRenderTrait(FixedErrorTraitType):
         try:
             program = Program(value)
             source._check_program(program)
-            shader = program.compile().to_json()
+            shader = program.compile()
         except (TypeError, ValueError) as error:
             raise TraitError(str(error)) from error
 

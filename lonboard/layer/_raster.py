@@ -459,7 +459,7 @@ class RasterLayer(BaseLayer, Generic[T]):
             match self._drawing:
                 # An expression: its shader, and the slot of each widget in it.
                 case Expression(program=program, shader=shader):
-                    self._shader = shader
+                    self._shader = shader.to_json()
                     self._parameters = _widgets_by_slot(
                         program,
                         self._parameters.values(),

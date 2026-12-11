@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING, Any
 if TYPE_CHECKING:
     from collections.abc import Callable
 
-    from raster_expr.client import Program
+    from raster_expr.client import Program, Shader
 
     from lonboard.raster._models import EncodedImage
     from lonboard.raster._source import RasterSource
@@ -24,8 +24,8 @@ class Expression:
     program: Program
     """The program of the color, which gives the slot of each parameter."""
 
-    shader: str
-    """The JSON text of the shader of the program, which the browser runs."""
+    shader: Shader
+    """The shader of the program, which the browser runs."""
 
 
 @dataclass(frozen=True)
