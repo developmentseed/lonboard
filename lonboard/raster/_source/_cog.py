@@ -28,8 +28,12 @@ _SOURCE_NUMBERS = itertools.count()
 """The number of each new source, which makes the names of its input and its mask."""
 
 
-class GeoTIFFSource(RasterSource["Tile"]):
-    """A GeoTIFF, as a source of a [RasterLayer][lonboard.RasterLayer].
+class COGSource(RasterSource["Tile"]):
+    """A Cloud-Optimized GeoTIFF, as a source of a [RasterLayer][lonboard.RasterLayer].
+
+    The source reads each tiled GeoTIFF, and it works best with a Cloud-Optimized
+    GeoTIFF (COG). A file with no overviews draws slowly when the map is zoomed out,
+    because each of its tiles is a full-resolution tile.
 
     The input of the source is one array with the bands of the GeoTIFF, in the data
     type of the file. A `float64` file is read as `float32`, because the browser has
@@ -54,12 +58,12 @@ class GeoTIFFSource(RasterSource["Tile"]):
     from obstore.store import HTTPStore
 
     from lonboard import Map, RasterLayer
-    from lonboard.raster import GeoTIFFSource
+    from lonboard.raster import COGSource
 
     store = HTTPStore("https://naipeuwest.blob.core.windows.net/naip/v002/co/2023/co_030cm_2023/38104")
     geotiff = await GeoTIFF.open("m_3810401_ne_13_030_20231010_20240104.tif", store=store)
 
-    naip = GeoTIFFSource(geotiff)
+    naip = COGSource(geotiff)
     red, green, blue, nir = naip
     layer = RasterLayer(naip, render_tile=rx.rgb(nir, red, green))
     m = Map(layer)
@@ -94,7 +98,7 @@ class GeoTIFFSource(RasterSource["Tile"]):
             with np.errstate(over="ignore"):
                 self._nodata = float(np.float32(self._nodata))
 
-        self._name = f"geotiff-{next(_SOURCE_NUMBERS)}"
+        self._name = f"cog-{next(_SOURCE_NUMBERS)}"
         self._mask_name = f"{self._name}-mask"
 
         self._dimensions: tuple[Dimension, ...]

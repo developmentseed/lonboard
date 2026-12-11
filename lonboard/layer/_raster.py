@@ -289,10 +289,10 @@ class RasterLayer(BaseLayer, Generic[T]):
         from async_geotiff import GeoTIFF
 
         from lonboard import Map, RasterLayer
-        from lonboard.raster import GeoTIFFSource
+        from lonboard.raster import COGSource
 
         geotiff = await GeoTIFF.open(path, store=store)
-        naip = GeoTIFFSource(geotiff)
+        naip = COGSource(geotiff)
         red, green, blue, nir = naip
         layer = RasterLayer(naip, render_tile=rx.rgb(nir, red, green))
         m = Map(layer)
@@ -300,7 +300,7 @@ class RasterLayer(BaseLayer, Generic[T]):
 
         Args:
             source: The data of the layer, such as a
-                [GeoTIFFSource][lonboard.raster.GeoTIFFSource].
+                [COGSource][lonboard.raster.COGSource].
 
         Keyword Args:
             render_tile: The color of each pixel: an expression of the bands of
@@ -310,14 +310,14 @@ class RasterLayer(BaseLayer, Generic[T]):
 
         Raises:
             TypeError: If `source` is not a source, such as a `GeoTIFF` in place of a
-                `GeoTIFFSource`. Also if `render_tile` is not a color of `rx.rgb` or
+                `COGSource`. Also if `render_tile` is not a color of `rx.rgb` or
                 `rx.rgba`.
             ImportError: If raster-expr is not installed.
 
         """
         if not isinstance(source, RasterSource):
             raise TypeError(
-                f"RasterLayer takes a source, such as GeoTIFFSource(geotiff), and not {type(source).__name__!r}",
+                f"RasterLayer takes a source, such as COGSource(geotiff), and not {type(source).__name__!r}",
             )
 
         _require_raster_expr()
@@ -544,7 +544,7 @@ class RasterLayer(BaseLayer, Generic[T]):
 
         Raises:
             TypeError: If `render_tile` is not a callback, such as a color of
-                raster-expr, which draws with `RasterLayer(GeoTIFFSource(geotiff),
+                raster-expr, which draws with `RasterLayer(COGSource(geotiff),
                 render_tile=...)`.
 
         Returns:
@@ -554,7 +554,7 @@ class RasterLayer(BaseLayer, Generic[T]):
         # A color of raster-expr is not a callback: it draws with a source.
         if not callable(render_tile):
             raise TypeError(
-                "render_tile of from_geotiff is a callback that renders a tile. To draw an expression, use RasterLayer(GeoTIFFSource(geotiff), render_tile=...)",
+                "render_tile of from_geotiff is a callback that renders a tile. To draw an expression, use RasterLayer(COGSource(geotiff), render_tile=...)",
             )
 
         from async_geotiff.tms import generate_tms

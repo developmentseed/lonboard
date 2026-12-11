@@ -13,7 +13,7 @@ from raster_expr.client import Input, Program
 
 from lonboard import RasterLayer
 from lonboard.layer._raster import _handle_tile_request
-from lonboard.raster import EncodedImage, GeoTIFFSource
+from lonboard.raster import COGSource, EncodedImage
 from tests.geotiff_files import gradient, masked_quarter, write_geotiff
 
 if TYPE_CHECKING:
@@ -26,11 +26,11 @@ def open_geotiff(path: Path) -> GeoTIFF:
     return asyncio.run(GeoTIFF.open(path.name, store=LocalStore(path.parent)))
 
 
-def open_source(path: Path) -> GeoTIFFSource:
-    return GeoTIFFSource(open_geotiff(path))
+def open_source(path: Path) -> COGSource:
+    return COGSource(open_geotiff(path))
 
 
-def true_color(source: GeoTIFFSource) -> rx.Color:
+def true_color(source: COGSource) -> rx.Color:
     """Return the first three bands of a source as a color.
 
     A band of a color is a `uint32`, so each band has a cast, which a band of a
@@ -40,7 +40,7 @@ def true_color(source: GeoTIFFSource) -> rx.Color:
     return rx.rgb(red, green, blue)
 
 
-def input_of(source: GeoTIFFSource) -> Input:
+def input_of(source: COGSource) -> Input:
     """Return the one input of the true color of a source."""
     [image] = Program(true_color(source)).inputs.values()
     return image
@@ -168,7 +168,7 @@ def test_a_file_whose_overviews_have_no_mask_is_refused(tmp_path):
     geotiff = open_geotiff(path)
 
     with pytest.raises(ValueError, match="its overviews 1, 2 have none"):
-        GeoTIFFSource(geotiff)
+        COGSource(geotiff)
 
 
 def test_a_file_of_int64_is_refused(tmp_path):
@@ -176,7 +176,7 @@ def test_a_file_of_int64_is_refused(tmp_path):
     geotiff = open_geotiff(path)
 
     with pytest.raises(ValueError, match="int64"):
-        GeoTIFFSource(geotiff)
+        COGSource(geotiff)
 
 
 def test_input_of_a_float64_file_is_float32(tmp_path):
@@ -231,7 +231,7 @@ def test_an_interleaving_that_the_source_does_not_read_is_refused(
     monkeypatch.setattr(GeoTIFF, "interleaving", "TILE")
 
     with pytest.raises(ValueError, match="interleaving TILE"):
-        GeoTIFFSource(geotiff)
+        COGSource(geotiff)
 
 
 def test_shader_trait_holds_the_compiled_expression(tmp_path):
@@ -255,18 +255,18 @@ def test_render_tile_of_a_source_must_be_a_color(tmp_path):
 def test_a_geotiff_in_place_of_a_source_names_geotiff_source(tmp_path):
     path = write_geotiff(tmp_path / "pixel.tif", gradient(3, 128, np.uint8))
     geotiff = open_geotiff(path)
-    color = true_color(GeoTIFFSource(geotiff))
+    color = true_color(COGSource(geotiff))
 
-    with pytest.raises(TypeError, match=r"GeoTIFFSource\(geotiff\)"):
+    with pytest.raises(TypeError, match=r"COGSource\(geotiff\)"):
         RasterLayer(geotiff, render_tile=color)  # type: ignore[arg-type]
 
 
 def test_from_geotiff_refuses_a_color(tmp_path):
     path = write_geotiff(tmp_path / "pixel.tif", gradient(3, 128, np.uint8))
     geotiff = open_geotiff(path)
-    color = true_color(GeoTIFFSource(geotiff))
+    color = true_color(COGSource(geotiff))
 
-    with pytest.raises(TypeError, match=r"RasterLayer\(GeoTIFFSource\(geotiff\)"):
+    with pytest.raises(TypeError, match=r"RasterLayer\(COGSource\(geotiff\)"):
         RasterLayer.from_geotiff(geotiff, render_tile=color)  # type: ignore[arg-type]
 
 

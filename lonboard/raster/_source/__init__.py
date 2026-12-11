@@ -1,6 +1,6 @@
 """The sources of a raster layer."""
 
 from ._base import RasterSource
-from ._geotiff import GeoTIFFSource
+from ._cog import COGSource
 
-__all__ = ["GeoTIFFSource", "RasterSource"]
+__all__ = ["COGSource", "RasterSource"]
