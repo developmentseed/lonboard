@@ -130,7 +130,7 @@ class RasterSource(ABC, Generic[T]):
     def _check_program(self, program: Program) -> None:
         """Raise a `ValueError` if `program` reads an array that this source does not give.
 
-        Such an array is the input of another source, or an input of `rx.input` with
+        Such an array is the array of another source, or an input of `rx.input` with
         another name or other parts. The page would draw no tile for it, or wrong
         colors for another nodata value.
         """
@@ -139,7 +139,7 @@ class RasterSource(ABC, Generic[T]):
             given = arrays.get(name)
             if given is None:
                 raise ValueError(
-                    f'The expression reads the input "{name}", which this source does not give: the input of another source, or an input of rx.input. An expression of one layer reads the tiles of one source only.',
+                    f'The expression reads the array "{name}", which this source does not give: the array of another source, or an input of rx.input. An expression of one layer reads the tiles of one source only.',
                 )
             if array != given:
                 raise ValueError(

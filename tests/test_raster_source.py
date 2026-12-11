@@ -347,7 +347,7 @@ def test_an_expression_of_an_array_that_the_source_does_not_give_raises(tmp_path
     source = open_source(path)
     other = rx.input("other", dtype="uint8")
 
-    with pytest.raises(ValueError, match='reads the input "other"'):
+    with pytest.raises(ValueError, match='reads the array "other"'):
         RasterLayer(source, render_tile=rx.rgb(other, other, other))
 
 
