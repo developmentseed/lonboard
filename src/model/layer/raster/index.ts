@@ -40,8 +40,9 @@ const MSG_KIND = "raster-get-tile-data";
 const MSG_KIND_ERROR = "raster-error";
 
 /**
- * The bytes of the tiles that a layer that draws an expression keeps: the
- * arrays of each tile on the GPU, and its textures.
+ * The limit of the tile cache of deck.gl for a layer that draws an expression,
+ * in bytes: the arrays of each tile on the GPU, and its textures. With a limit
+ * in bytes, deck.gl has no default limit on the number of tiles.
  */
 const MAX_CACHE_BYTES = 256 * 1024 * 1024;
 

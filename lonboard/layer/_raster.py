@@ -757,6 +757,10 @@ class RasterLayer(BaseLayer, Generic[T]):
     If not supplied, the `max_cache_size` is calculated as `5` times the number of tiles
     in the current viewport.
 
+    A layer that draws an expression of a source differs. It keeps the tiles that fit
+    in 256 MiB of memory on the GPU, with no limit on their number. Give
+    `max_cache_size` to add a limit on the number too.
+
     - Default: `null`
     """
 
