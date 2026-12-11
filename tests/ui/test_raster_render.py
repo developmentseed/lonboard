@@ -101,6 +101,24 @@ SLOW_READ_BACK = """
 }
 """
 
+# Make the next pipeline of the page wait 3 s after `window.__slowPipeline` is set:
+# the runtime waits for the error scope of a pipeline, and no run of a tile comes
+# between.
+SLOW_NEXT_PIPELINE = """
+() => {
+  const popErrorScope = GPUDevice.prototype.popErrorScope;
+  window.__slowPipeline = false;
+  GPUDevice.prototype.popErrorScope = function () {
+    const scope = popErrorScope.call(this);
+    if (!window.__slowPipeline) {
+      return scope;
+    }
+    window.__slowPipeline = false;
+    return scope.then((error) => new Promise((resolve) => setTimeout(() => resolve(error), 3000)));
+  };
+}
+"""
+
 # The text of the error of a shader that WebGPU refuses.
 REFUSED = "WebGPU rejected the compute shader"
 
@@ -451,9 +469,10 @@ def test_a_slider_linked_before_the_change_moves_the_map_after_it(
     jsdlink((slider, "value"), (layer.parameter(threshold), "value"))
     show(page_session, layer)
     tiles = wait_for_tiles(page_session, layer)
-    slider.value = 150.0
-    requested = len(requests)
     passes = counters(page_session, layer)["passes"]
+    slider.value = 150.0
+    passes = wait_for_passes(page_session, layer, passes + 1)["passes"]
+    requested = len(requests)
 
     # `gain` comes first, so `threshold` has another slot in the new expression.
     gain = rx.param(1.0)
@@ -485,6 +504,67 @@ def test_a_slider_linked_before_the_change_moves_the_map_after_it(
         == tiles
     )
     assert len(requests) == requested
+
+
+def first_threshold_colors(
+    data: NDArray[np.uint8],
+    threshold: float,
+) -> NDArray[np.uint8]:
+    """Return the colors of the first expression of the slider tests."""
+    red, green, blue = data
+    alpha = np.full_like(red, 255)
+    return np.stack([np.where(red > threshold, red, 0), green, blue, alpha], axis=-1)
+
+
+@pytest.mark.usefixtures("solara_test")
+def test_a_slider_that_moves_while_the_page_makes_the_pipeline_moves_the_old_shader(
+    page_session,
+    tmp_path,
+):
+    page_session.evaluate(SLOW_NEXT_PIPELINE)
+    source = gradient_source(tmp_path)
+    red, green, blue = source
+    threshold = rx.param(100.0)
+    layer = RasterLayer(
+        source,
+        render=rx.rgb(rx.where(red > threshold, red, 0), green, blue),
+    )
+    slider = FloatSlider(value=100.0, min=0.0, max=255.0)
+    jsdlink((slider, "value"), (layer.parameter(threshold), "value"))
+    show(page_session, layer)
+    tiles = wait_for_tiles(page_session, layer)
+    passes = counters(page_session, layer)["passes"]
+
+    # The pipeline of the new expression is ready 3 s after the change. In the new
+    # expression, `gain` comes first, so `threshold` has another slot.
+    page_session.evaluate("() => { window.__slowPipeline = true; }")
+    gain = rx.param(1.0)
+    layer.render = rx.rgb(
+        (red * gain).astype("uint32"),
+        rx.where(green > threshold, green, 0),
+        blue,
+    )
+    page_session.wait_for_timeout(300)
+    slider.value = 180.0
+    passes = wait_for_passes(page_session, layer, passes + 1)["passes"]
+
+    # The old shader takes the value in its own slot, and the new one takes it too.
+    old_colors = check_colors(
+        page_session,
+        layer,
+        source,
+        lambda data: first_threshold_colors(data, 180.0),
+    )
+    wait_for_passes(page_session, layer, passes + 1)
+    new_colors = check_colors(
+        page_session,
+        layer,
+        source,
+        lambda data: threshold_colors(data, 180.0),
+    )
+
+    assert (old_colors, new_colors) == (tiles, tiles)
+    assert layer._error_output.outputs == ()
 
 
 @pytest.mark.usefixtures("solara_test")
