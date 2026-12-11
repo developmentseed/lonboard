@@ -117,6 +117,13 @@ export interface RunnerCounters {
   passes: number;
 }
 
+/**
+ * The state of a runner: `"running"`; `"lost"`, after its device is lost; or
+ * `"destroyed"`, after the layer dropped it and it freed its tiles and its
+ * values. A runner that is not running runs no pass.
+ */
+type RunnerState = "running" | "lost" | "destroyed";
+
 /** What the owner of a runner hears from it. */
 export interface RunnerListener {
   /** A pass wrote new colors into the textures of the tiles. */
@@ -160,8 +167,8 @@ export class TileRunner {
   private generation = 0;
   /** Whether a loop of passes runs. */
   private passing = false;
-  /** Whether the device of the runtime is lost. The runner then runs nothing. */
-  private lost = false;
+  /** Whether the runner runs, or why it does not. */
+  private state: RunnerState = "running";
   /** The count of each step that the runner takes on the GPU. */
   readonly counters: RunnerCounters = {
     pipelines: 0,
@@ -199,7 +206,9 @@ export class TileRunner {
       (parameter) => parameter.default,
     );
     void device.lost.then(() => {
-      this.lost = true;
+      if (this.state === "running") {
+        this.state = "lost";
+      }
     });
   }
 
@@ -213,7 +222,9 @@ export class TileRunner {
    * the device of deck.gl.
    *
    * The promise rejects with the reason of `signal` if it aborts, and with
-   * the error of the runtime if the program does not run on the tile.
+   * the error of the runtime if the program does not run on the tile. It
+   * rejects too if the layer destroys the runner before the tile has loaded:
+   * the tile then has no color of this program.
    */
   async loadTile(
     tile: SourceTile,
@@ -223,6 +234,7 @@ export class TileRunner {
       readonly signal?: AbortSignal;
     },
   ): Promise<TileRecord> {
+    this.throwIfDestroyed();
     const { device, index, signal } = options;
     const { width, height } = tile;
     const inputs = this.upload(tile);
@@ -231,6 +243,7 @@ export class TileRunner {
     try {
       color = await this.run(inputs);
       signal?.throwIfAborted();
+      this.throwIfDestroyed();
     } catch (error) {
       this.free(inputs);
       throw error;
@@ -328,12 +341,23 @@ export class TileRunner {
     }));
   }
 
-  /** Destroy the values of the program and each tile, when the layer goes. */
+  /**
+   * Destroy the values of the program and each tile, when the layer goes or
+   * draws another shader. The runner then loads no tile.
+   */
   destroy(): void {
+    this.state = "destroyed";
     for (const record of [...this.records]) {
       this.release(record);
     }
     this.program.values.destroy();
+  }
+
+  /** Throw if the layer destroyed the runner, which then runs nothing. */
+  private throwIfDestroyed(): void {
+    if (this.state === "destroyed") {
+      throw new Error("The layer destroyed this runner of the shader");
+    }
   }
 
   /**
@@ -412,7 +436,7 @@ export class TileRunner {
       const stale = [...this.records].filter(
         (record) => record.shown !== generation,
       );
-      if (stale.length === 0 || this.lost) {
+      if (stale.length === 0 || this.state !== "running") {
         this.passing = false;
         return;
       }

@@ -3,13 +3,15 @@
 from __future__ import annotations
 
 import math
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 import numpy as np
 from traitlets import TraitError, TraitType, validate
 
-import lonboard.traits as t
 from lonboard._base import BaseWidget
+
+if TYPE_CHECKING:
+    from raster_expr import Parameter
 
 DataType = Literal["bool", "int32", "uint32", "float32"]
 """The data type of a parameter of raster-expr."""
@@ -28,9 +30,6 @@ class ParameterWidget(BaseWidget):
         Expressions are experimental. This API can change in a later version.
     """
 
-    _slot = t.Int()
-    """The slot of the parameter in the program of the layer."""
-
     # A trait of any value, as `Any` is, but not `None`: `Any` takes `None` with no
     # validation. `_check_value` checks each value against the data type.
     value: TraitType[bool | int | float, bool | int | float] = TraitType().tag(
@@ -44,24 +43,18 @@ class ParameterWidget(BaseWidget):
     gives.
     """
 
-    _data_type: DataType
-    """The data type of the parameter, which says which values it takes."""
+    _parameter: Parameter
+    """The parameter of raster-expr whose value the widget holds."""
 
-    def __init__(
-        self,
-        *,
-        slot: int,
-        data_type: DataType,
-        value: bool | float,
-    ) -> None:
-        """Make the widget of the parameter in `slot`, with its first value."""
-        self._data_type = data_type
-        super().__init__(_slot=slot, value=value)
+    def __init__(self, parameter: Parameter, /) -> None:
+        """Make the widget of a parameter, with the default of the parameter."""
+        self._parameter = parameter
+        super().__init__(value=parameter.default)
 
     @validate("value")
     def _check_value(self, proposal: dict[str, Any]) -> bool | int | float:
         """Refuse a value that the parameter cannot take, as `rx.param` does."""
-        return _parse_value(self._data_type, proposal["value"])
+        return _parse_value(self._parameter.dtype, proposal["value"])
 
 
 def _parse_value(data_type: DataType, value: object) -> bool | int | float:
