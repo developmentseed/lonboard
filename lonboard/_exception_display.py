@@ -30,7 +30,8 @@ class ErrorOutput(Output):
     def __init__(self, *, name: str | None = None) -> None:
         self.name = name
 
-        super().__init__()
+        # With no margin, an empty output takes no height under the map.
+        super().__init__(layout={"margin": "0"})
 
     def _prepare_text(self, text: str) -> str:
         if self.name is not None:

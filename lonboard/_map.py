@@ -123,9 +123,15 @@ class Map(BaseAnyWidget):
         control_error_outputs = [control._error_output for control in self.controls]  # noqa: SLF001
         error_vbox = VBox(
             [self._error_output, *layer_error_outputs, *control_error_outputs],
-            layout={"max_height": "200px", "overflow": "auto"},
+            layout={"max_height": "200px", "overflow": "auto", "flex": "0 0 auto"},
         )
-        container = VBox([self, error_vbox])
+        # In an output that has a height of its own, such as a sidecar, the map fills
+        # the height that the errors leave. A map that is taller than the output
+        # overflows this box, so that the output scrolls or grows.
+        container = VBox(
+            [self, error_vbox],
+            layout={"height": "100%", "overflow": "visible"},
+        )
         return container._repr_mimebundle_(**kwargs)
 
     def on_click(
@@ -197,8 +203,14 @@ class Map(BaseAnyWidget):
 
     For example, it can be `600` (pixels) or `"75vh"` (75% of the viewport height).
 
+    The map is never shorter than this height. When the container of the map has a
+    height of its own, such as a
+    [sidecar](https://github.com/jupyter-widgets/jupyterlab-sidecar) in JupyterLab,
+    the map fills the container. The output of a notebook cell has no height of its
+    own.
+
     - Type: `int` or `str`
-    - Default: full height of the containing cell.
+    - Default: `"500px"`
     """
 
     layers = t.VariableLengthTuple(Instance(BaseLayer)).tag(
