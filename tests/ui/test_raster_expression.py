@@ -393,9 +393,19 @@ def test_tiles_of_an_expression_are_not_fetched_again_on_rerender(
 
 
 @pytest.mark.usefixtures("solara_test")
-def test_a_tile_that_the_map_drops_frees_its_textures(page_session, tmp_path):
+@pytest.mark.parametrize(
+    "limit",
+    [
+        {"max_cache_size": 4},
+        # The memory of 4 tiles. A tile of the file has 64 by 64 pixels, and it keeps 3
+        # bytes of its array and 5 bytes of its textures for each pixel.
+        {"max_cache_byte_size": 4 * 64 * 64 * (3 + 5)},
+    ],
+    ids=["count", "bytes"],
+)
+def test_a_tile_that_the_map_drops_frees_its_textures(page_session, tmp_path, limit):
     path = write_geotiff(tmp_path / "gradient.tif", gradient(3, 256, np.uint8))
-    layer = true_color_layer(open_source(path), max_cache_size=4)
+    layer = true_color_layer(open_source(path), **limit)
     m, _ = show(page_session, layer)
     # At zoom 7, the map shows the 16 tiles of the finest level.
     assert wait_for_tiles(page_session, layer) == 16

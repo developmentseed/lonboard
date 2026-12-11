@@ -850,10 +850,21 @@ class RasterLayer(BaseLayer, Generic[T]):
     reduces the need to re-download the same data over and over again when the user
     pan/zooms around the map, providing a smoother experience.
 
-    If not supplied, the `max_cache_size` is calculated as `5` times the number of tiles
-    in the current viewport.
+    If not supplied, the number of tiles has no limit, and `max_cache_byte_size` is
+    the limit of the cache. With `max_cache_byte_size=None` too, the limit is `5` times
+    the number of tiles in the current viewport.
 
     - Default: `null`
+    """
+
+    max_cache_byte_size = t.Int(allow_none=True, default_value=256 * 1024 * 1024)
+    """The maximum memory of the tiles that can be cached, in bytes.
+
+    A tile of a layer that draws an expression counts its arrays on the GPU and its
+    textures. A tile of a layer that draws the images of a callback counts 4 bytes for
+    each pixel of its image.
+
+    - Default: `256 * 1024 * 1024` (256 MiB)
     """
 
     # max_requests = t.Int(6)
