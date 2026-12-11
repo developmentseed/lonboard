@@ -39,13 +39,6 @@ import { ParameterModel } from "./parameters.js";
 const MSG_KIND = "raster-get-tile-data";
 const MSG_KIND_ERROR = "raster-error";
 
-/**
- * The limit of the tile cache of deck.gl for a layer that draws an expression,
- * in bytes: the arrays of each tile on the GPU, and its textures. With a limit
- * in bytes, deck.gl has no default limit on the number of tiles.
- */
-const MAX_CACHE_BYTES = 256 * 1024 * 1024;
-
 type TileResponse =
   | { type: "empty" }
   | { type: "encoded-image"; media_type: string }
@@ -59,6 +52,11 @@ type ExpressionTileResponse =
 
 type TileData = MinimalTileData & {
   image: TextureSource;
+  /**
+   * The bytes of the image in memory. deck.gl removes tiles that it does not
+   * show when the sum is above `maxCacheByteSize`.
+   */
+  byteLength: number;
 };
 
 export class RasterModel extends BaseLayerModel {
@@ -73,6 +71,7 @@ export class RasterModel extends BaseLayerModel {
   protected minZoom: TileLayerProps["minZoom"];
   protected extent: TileLayerProps["extent"];
   protected maxCacheSize: TileLayerProps["maxCacheSize"];
+  protected maxCacheByteSize: TileLayerProps["maxCacheByteSize"];
   protected debounceTime: TileLayerProps["debounceTime"];
 
   /** proj4 converters from the source CRS to EPSG:4326 and EPSG:3857 */
@@ -114,6 +113,7 @@ export class RasterModel extends BaseLayerModel {
     this.initRegularAttribute("min_zoom", "minZoom");
     this.initRegularAttribute("extent", "extent");
     this.initRegularAttribute("max_cache_size", "maxCacheSize");
+    this.initRegularAttribute("max_cache_byte_size", "maxCacheByteSize");
     this.initRegularAttribute("debounce_time", "debounceTime");
   }
 
@@ -174,6 +174,7 @@ export class RasterModel extends BaseLayerModel {
         minZoom: this.minZoom,
         extent: this.extent,
         maxCacheSize: this.maxCacheSize,
+        maxCacheByteSize: this.maxCacheByteSize,
         debounceTime: this.debounceTime,
       }),
     };
@@ -214,7 +215,9 @@ export class RasterModel extends BaseLayerModel {
 
     const image = await dataViewToImageBitmap(buffers[0], message.media_type);
 
-    return { image, width: image.width, height: image.height };
+    // A decoded image has 4 bytes for each pixel.
+    const byteLength = image.width * image.height * 4;
+    return { image, width: image.width, height: image.height, byteLength };
   };
 
   /**
@@ -470,7 +473,6 @@ export class RasterModel extends BaseLayerModel {
       renderTile: (record) =>
         record && this.tileRunner ? this.tileRunner.renderTile(record) : null,
       onTileUnload: (tile) => this.tileRunner?.release(tile.content),
-      maxCacheByteSize: MAX_CACHE_BYTES,
     });
   }
 
