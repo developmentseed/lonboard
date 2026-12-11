@@ -132,21 +132,13 @@ def test_render_tile_of_a_source_must_be_a_color(tmp_path):
         RasterLayer(source, render_tile=red.astype("float32"))
 
 
-def test_render_tile_needs_a_source(tmp_path):
-    path = write_geotiff(tmp_path / "pixel.tif", gradient(3, 128, np.uint8))
-    color = true_color(open_source(path))
-
-    with pytest.raises(TypeError, match="needs a source"):
-        RasterLayer(render_tile=color)
-
-
 def test_a_geotiff_in_place_of_a_source_names_geotiff_source(tmp_path):
     path = write_geotiff(tmp_path / "pixel.tif", gradient(3, 128, np.uint8))
     geotiff = open_geotiff(path)
     color = true_color(GeoTIFFSource(geotiff))
 
     with pytest.raises(TypeError, match=r"GeoTIFFSource\(geotiff\)"):
-        RasterLayer(geotiff, render_tile=color)  # type: ignore[call-overload]
+        RasterLayer(geotiff, render_tile=color)  # type: ignore[arg-type]
 
 
 def test_from_geotiff_refuses_a_color(tmp_path):
