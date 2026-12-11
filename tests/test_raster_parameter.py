@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING
 import numpy as np
 import pytest
 import raster_expr as rx
+from raster_expr.client import Program
 from traitlets import TraitError
 
 from lonboard import RasterLayer
@@ -61,10 +62,10 @@ def test_the_widget_has_the_slot_and_the_default_of_the_parameter(tmp_path):
     layer = RasterLayer(source, render=color)
 
     widget = layer.parameter(threshold)
-    assert layer._program is not None
+    slot = Program(color).slot_of(threshold)
     parameters = json.loads(layer._shader)["parameters"]
-    assert (widget._slot, widget.value) == (layer._program.slot_of(threshold), 100.0)
-    assert parameters[widget._slot]["default"] == 100.0
+    assert (layer._parameters, widget.value) == ({slot: widget}, 100.0)
+    assert parameters[slot]["default"] == 100.0
 
 
 def test_a_float32_parameter_takes_an_int_as_a_float(tmp_path):
