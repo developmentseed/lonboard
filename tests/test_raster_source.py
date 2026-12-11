@@ -31,7 +31,12 @@ def open_source(path: Path) -> GeoTIFFSource:
 
 
 def true_color(source: GeoTIFFSource) -> rx.Color:
-    red, green, blue = source.input()
+    """Return the first three bands of a source as a color.
+
+    A band of a color is a `uint32`, so each band has a cast, which a band of a
+    float needs.
+    """
+    red, green, blue = (band.astype("uint32") for band in source.input())
     return rx.rgb(red, green, blue)
 
 
@@ -106,12 +111,54 @@ def test_the_inputs_of_two_sources_are_two_arrays(tmp_path):
     assert len(program.inputs) == 2
 
 
-def test_a_file_of_float64_is_refused(tmp_path):
-    path = write_geotiff(tmp_path / "float64.tif", gradient(1, 128, np.float64))
+def test_a_file_of_int64_is_refused(tmp_path):
+    path = write_geotiff(tmp_path / "int64.tif", gradient(1, 128, np.int64))
     geotiff = open_geotiff(path)
 
-    with pytest.raises(ValueError, match="float64"):
+    with pytest.raises(ValueError, match="int64"):
         GeoTIFFSource(geotiff)
+
+
+def test_input_of_a_float64_file_is_float32(tmp_path):
+    data = gradient(3, 128, np.float64)
+    path = write_geotiff(tmp_path / "float64.tif", data, nodata=-9999.0)
+    source = open_source(path)
+
+    image = input_of(source)
+    assert (image.dtype, image.nodata) == ("float32", -9999.0)
+
+
+def test_nodata_value_that_float32_cannot_hold_gives_no_nodata_value(tmp_path):
+    data = gradient(3, 128, np.float64)
+    lowest = float(np.finfo(np.float64).min)
+    path = write_geotiff(tmp_path / "float64.tif", data, nodata=lowest)
+    source = open_source(path)
+
+    # The value becomes an infinity in `float32`, as each pixel with it does. A
+    # pixel that is not finite is not valid already, so the input needs no nodata
+    # value for it.
+    assert source._nodata == -np.inf
+    assert input_of(source).nodata is None
+
+
+def test_arrays_reply_of_a_float64_file_is_float32(tmp_path):
+    # A tenth is not exact in `float32`, so the conversion changes each value.
+    data = gradient(3, 128, np.float64) + 0.1
+    path = write_geotiff(tmp_path / "float64.tif", data)
+    source = open_source(path)
+    layer = RasterLayer(source, render_tile=true_color(source))
+
+    response, buffers, tile = reply_of_first_tile(layer)
+    assert response["arrays"] == [
+        {"name": input_of(source).name, "dtype": "float32", "axes": ["y", "x", 3]},
+    ]
+    [image] = buffers
+    pixels = np.transpose(tile.array.data, (1, 2, 0))
+    assert pixels.dtype == np.float64
+    assert np.array_equal(
+        np.frombuffer(image, dtype=np.float32),
+        pixels.astype(np.float32).ravel(),
+    )
 
 
 def test_an_interleaving_that_the_source_does_not_read_is_refused(
