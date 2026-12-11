@@ -74,7 +74,7 @@ class RasterSource(ABC, Generic[T]):
     """The data of a raster layer: its tile grid, its tiles, and their input.
 
     There is a subclass for each kind of data, such as
-    [GeoTIFFSource][lonboard.raster.GeoTIFFSource]. Give a source and an expression
+    [COGSource][lonboard.raster.COGSource]. Give a source and an expression
     of its input to [RasterLayer][lonboard.RasterLayer].
 
     Index or unpack a source to get the parts of its input, such as the bands of a
