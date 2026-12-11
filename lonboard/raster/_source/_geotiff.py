@@ -1,101 +1,30 @@
 from __future__ import annotations
 
 import itertools
-from abc import ABC, abstractmethod
-from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, Generic, Literal, TypeVar, get_args
+from typing import TYPE_CHECKING, Literal, get_args
 
 import numpy as np
 from pyproj.transformer import Transformer
 
 from lonboard._geoarrow.ops import Bbox
+from lonboard.raster._source._base import (
+    RasterSource,
+    StorageType,
+    TileArray,
+    TileArrays,
+    _require_raster_expr,
+)
 
 if TYPE_CHECKING:
     from async_geotiff import GeoTIFF, Overview, Tile
-    from morecantile import TileMatrixSet
-    from numpy.typing import NDArray
-    from pyproj import CRS
     from raster_expr import Expr
 
-T = TypeVar("T")
-"""The type of a tile that a source fetches."""
-
-StorageType = Literal["int8", "int16", "int32", "uint8", "uint16", "uint32", "float32"]
-"""The data type of an array that the page can run an expression on."""
 
 Dimension = Literal["y", "x", "band"]
 """A dimension of the array of a GeoTIFF: its rows, its columns or its bands."""
 
 _SOURCE_NUMBERS = itertools.count()
 """The number of each new source, which makes the name of its input."""
-
-
-@dataclass(frozen=True)
-class TileArray:
-    """One array of a tile, as the page uploads it."""
-
-    name: str
-    """The name of the input that reads the array."""
-
-    data: NDArray[Any]
-    """The elements of the array, C-contiguous, in the order of `axes`."""
-
-    axes: tuple[int | Literal["y", "x"], ...]
-    """The axes of `data`, in the order of its bytes.
-
-    `"y"` and `"x"` are the rows and the columns of the tile, and a number is the
-    length of another axis, such as the bands.
-    """
-
-
-@dataclass(frozen=True)
-class TileArrays:
-    """The arrays of one tile, which the page runs an expression on."""
-
-    width: int
-    """The width of the tile in pixels."""
-
-    height: int
-    """The height of the tile in pixels."""
-
-    arrays: tuple[TileArray, ...]
-    """Each array of the tile."""
-
-
-class RasterSource(ABC, Generic[T]):
-    """The data of a raster layer: its tile grid, its tiles, and their input.
-
-    There is a subclass for each kind of data, such as
-    [GeoTIFFSource][lonboard.raster.GeoTIFFSource]. Give a source and an expression
-    of its input to [RasterLayer][lonboard.RasterLayer].
-
-    !!! warning
-        Expressions are experimental. This API can change in a later version.
-    """
-
-    _tile_matrix_set: TileMatrixSet
-    """The tile grid of the data."""
-
-    _crs: CRS
-    """The coordinate reference system of the tile grid."""
-
-    _bounds: Bbox
-    """The bounds of the data, in WGS84 degrees."""
-
-    _center: tuple[float, float]
-    """The center of the data, in WGS84 degrees."""
-
-    @abstractmethod
-    def input(self) -> Expr:
-        """Return the input of an expression that reads the tiles of this source."""
-
-    @abstractmethod
-    async def _fetch_tile(self, x: int, y: int, z: int) -> T:
-        """Fetch the tile at column `x` and row `y` of the level `z` of the grid."""
-
-    @abstractmethod
-    def _tile_arrays(self, tile: T) -> TileArrays:
-        """Return the arrays of a tile, in the order of the bytes of the input."""
 
 
 class GeoTIFFSource(RasterSource["Tile"]):
@@ -250,17 +179,6 @@ class GeoTIFFSource(RasterSource["Tile"]):
             height=array.height,
             arrays=(TileArray(name=self._name, data=data, axes=axes),),
         )
-
-
-def _require_raster_expr() -> None:
-    """Raise an `ImportError` that says how to install raster-expr, if it is missing."""
-    try:
-        import raster_expr  # noqa: F401
-    except ImportError as error:
-        raise ImportError(
-            "An expression of a RasterLayer needs the package raster-expr.\n"
-            "Run `pip install 'lonboard[raster]'`.",
-        ) from error
 
 
 def _storage_type(dtype: np.dtype | None) -> StorageType:
