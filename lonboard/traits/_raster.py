@@ -102,7 +102,7 @@ class TileMatrixSetTrait(FixedErrorTraitType):
 class Expression:
     """What a layer of a source draws: a color of raster-expr, parsed."""
 
-    source: RasterSource[Any]
+    source: RasterSource
     """The source of the layer, which gives the arrays of each tile."""
 
     program: Program
@@ -150,7 +150,7 @@ class RasterRenderTrait(FixedErrorTraitType):
     def _parse_color(
         self,
         obj: RasterLayer,
-        source: RasterSource[Any],
+        source: RasterSource,
         value: Any,
     ) -> Expression:
         """Parse a color into its program and its shader."""
