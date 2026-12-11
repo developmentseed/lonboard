@@ -2,7 +2,7 @@ import type { AffineTilesetLevelOptions } from "@developmentseed/deck.gl-raster"
 import { AffineTileset } from "@developmentseed/deck.gl-raster";
 import { describe, expect, it, vi } from "vitest";
 
-import { RasterModel } from "../model/layer/raster.js";
+import { RasterModel } from "../model/layer/raster/index.js";
 import { FakeWidgetModel } from "./fake-widget-model.js";
 
 const LEVEL: AffineTilesetLevelOptions = {

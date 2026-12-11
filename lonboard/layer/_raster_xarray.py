@@ -448,7 +448,7 @@ def _tree_levels(
 def build_from_xarray(  # noqa: PLR0913
     data: Any,
     *,
-    render_tile: RenderTile[xr.DataArray],
+    render: RenderTile[xr.DataArray],
     variable: str | None = None,
     crs: Any = None,
     transform: Affine | None = None,
@@ -491,10 +491,10 @@ def build_from_xarray(  # noqa: PLR0913
     )
 
     loader = WindowLoader(use_async=all(level.chunks is None for level in levels))
-    return RasterLayer(
+    return RasterLayer._from_tiles(  # noqa: SLF001
         _tileset=AffineTileset(affine_levels, found_crs),
         _fetch_tile=make_fetch_tile(levels, affine_levels, y_dim, x_dim, loader),
-        _render_tile=render_tile,
+        _render_tile=render,
         _bounds=bounds,
         _center=center,
         **kwargs,

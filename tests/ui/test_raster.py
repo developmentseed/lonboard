@@ -108,7 +108,7 @@ def test_web_mercator_tiles_not_refetched_on_rerender(page_session):
         requests.append((x, y, z))
         return png
 
-    layer = RasterLayer(
+    layer = RasterLayer._from_tiles(
         _tileset=TileMatrixSetAdaptor(morecantile.tms.get("WebMercatorQuad")),
         _fetch_tile=fetch_tile,
         _render_tile=lambda data: EncodedImage(data=data, media_type="image/png"),
@@ -160,7 +160,7 @@ def test_affine_levels_tiles_render(page_session):
     def render_tile(tile: bytes) -> EncodedImage:
         return EncodedImage(data=tile, media_type="image/png")
 
-    layer = RasterLayer(
+    layer = RasterLayer._from_tiles(
         _tileset=AffineTileset([level], CRS.from_epsg(4326)),
         _fetch_tile=fetch_tile,
         _render_tile=render_tile,
@@ -192,11 +192,11 @@ def test_from_xarray_tiles_render(page_session):
         dims=("lat", "lon"),
     )
 
-    def render_tile(tile: xr.DataArray) -> EncodedImage:
+    def render(tile: xr.DataArray) -> EncodedImage:
         png = solid_png(TILE_COLOR, size=(tile.sizes["lon"], tile.sizes["lat"]))
         return EncodedImage(data=png, media_type="image/png")
 
-    layer = RasterLayer.from_xarray(da, render_tile=render_tile)
+    layer = RasterLayer.from_xarray(da, render=render)
     m = Map(layer, view_state={"longitude": 0, "latitude": 0, "zoom": 3})
     m.basemap = None
     canvas = setup_map_widget(page_session, m)
@@ -232,11 +232,11 @@ def test_from_xarray_tree_tiles_render(page_session):
     )
     tree = xr.open_datatree(store, engine="zarr", chunks=None)
 
-    def render_tile(tile: xr.DataArray) -> EncodedImage:
+    def render(tile: xr.DataArray) -> EncodedImage:
         png = solid_png(TILE_COLOR, size=(tile.sizes["lon"], tile.sizes["lat"]))
         return EncodedImage(data=png, media_type="image/png")
 
-    layer = RasterLayer.from_xarray(tree, render_tile=render_tile)
+    layer = RasterLayer.from_xarray(tree, render=render)
     m = Map(layer, view_state={"longitude": 0, "latitude": 0, "zoom": 3})
     m.basemap = None
     canvas = setup_map_widget(page_session, m)

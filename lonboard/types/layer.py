@@ -232,6 +232,7 @@ class RasterLayerKwargs(BaseLayerKwargs, total=False):
     min_zoom: int
     extent: tuple[IntFloat, IntFloat, IntFloat, IntFloat]
     max_cache_size: int
+    max_cache_byte_size: int
     debounce_time: int
 
 
