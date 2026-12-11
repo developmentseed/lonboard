@@ -282,8 +282,17 @@ export class RasterModel extends BaseLayerModel {
   protected reportError(error: unknown): void {
     // The text of a missing WebGPU names its cause, and the name of its class
     // says nothing more.
-    const message =
+    let message =
       error instanceof WebGpuUnavailableError ? error.message : String(error);
+
+    // A shader of raster-expr that WebGPU refuses is a bug of raster-expr, so
+    // the text says where to report it. The runtime gives this error no class
+    // of its own, so its first words tell it from each other error.
+    if (message.includes("WebGPU rejected the compute shader")) {
+      message +=
+        "\n\nA shader of raster-expr must not get this error. Report it, with the text above, at https://github.com/developmentseed/raster-expr/issues/new";
+    }
+
     if (this.reportedErrors.has(message)) {
       return;
     }

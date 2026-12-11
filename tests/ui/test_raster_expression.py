@@ -49,6 +49,9 @@ TILE_COLOR = (200, 0, 80)
 
 TILE_COUNT = "(id) => window.__lonboardTileRunners?.get(id)?.tileCount ?? 0"
 
+# Where the text of a shader that WebGPU refuses says to report it.
+RASTER_EXPR_NEW_ISSUE = "https://github.com/developmentseed/raster-expr/issues/new"
+
 # Read back the textures of each tile that deck.gl keeps, which are the bytes that
 # the map draws, and return them in base64.
 READ_TEXTURES = """
@@ -455,6 +458,7 @@ def test_a_shader_that_webgpu_refuses_shows_its_error_under_the_map(
 
     shown = wait_for_error(page_session, layer, "WebGPU rejected the compute shader")
     assert "WebGPU rejected the compute shader" in shown
+    assert RASTER_EXPR_NEW_ISSUE in shown
     assert page_session.evaluate(TILE_COUNT, layer.model_id) == 0
 
 
@@ -471,6 +475,7 @@ def test_a_shader_of_another_form_shows_the_error_of_the_runtime_under_the_map(
 
     shown = wait_for_error(page_session, layer, "TypeError")
     assert 'TypeError: The output of the shader is "hsv"' in shown
+    assert RASTER_EXPR_NEW_ISSUE not in shown
     assert page_session.evaluate(TILE_COUNT, layer.model_id) == 0
 
 
