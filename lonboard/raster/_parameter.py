@@ -33,39 +33,71 @@ class ParameterWidget(BaseWidget):
 
     # A trait of any value, as `Any` is, but not `None`: `Any` takes `None` with no
     # validation. `_check_value` checks each value against the data type.
-    value: TraitType[float, float] = TraitType().tag(sync=True)
+    value: TraitType[bool | int | float, bool | int | float] = TraitType().tag(
+        sync=True,
+    )
     """The value of the parameter, which the layer draws with.
 
-    A `float32` parameter takes a `float` or an `int`.
+    A `float32` parameter takes a `float` or an `int`, which a `FloatSlider` gives.
+    An `int32` or a `uint32` parameter takes an `int` that fits its data type, which
+    an `IntSlider` gives. A `bool` parameter takes a `bool`, which a `Checkbox`
+    gives.
     """
 
     _data_type: DataType
     """The data type of the parameter, which says which values it takes."""
 
-    def __init__(self, *, slot: int, data_type: DataType, value: float) -> None:
+    def __init__(
+        self,
+        *,
+        slot: int,
+        data_type: DataType,
+        value: bool | float,
+    ) -> None:
         """Make the widget of the parameter in `slot`, with its first value."""
         self._data_type = data_type
         super().__init__(_slot=slot, value=value)
 
     @validate("value")
-    def _check_value(self, proposal: dict[str, Any]) -> float:
+    def _check_value(self, proposal: dict[str, Any]) -> bool | int | float:
         """Refuse a value that the parameter cannot take, as `rx.param` does."""
         return _parse_value(self._data_type, proposal["value"])
 
 
-def _parse_value(data_type: DataType, value: object) -> float:
+def _parse_value(data_type: DataType, value: object) -> bool | int | float:
     """Return `value` as a value of a parameter of `data_type`.
 
     A widget of ipywidgets refuses a value with a `TraitError`, and traitlets then
     keeps the value before it, also for a value that comes from the browser.
 
     Raises:
-        TraitError: If `value` is not a value of `data_type`, such as a `bool` for a
-            `float32` parameter, or a number that is not a finite `float32`. Also if
-            `data_type` has no widget yet.
+        TraitError: If `value` is not a value of `data_type`, such as a `float` for an
+            `int32` parameter, a `bool` for a `float32` parameter, or an `int` that
+            does not fit its data type.
 
     """
     match data_type:
+        # A bool is not a number, as in raster-expr.
+        case "bool":
+            if not isinstance(value, bool):
+                raise TraitError(
+                    f"A bool parameter takes a bool, not {type(value).__name__!r}",
+                )
+            return value
+
+        # An integer must fit its data type, as the default of `rx.param` does.
+        case "int32" | "uint32":
+            if isinstance(value, bool) or not isinstance(value, int):
+                raise TraitError(
+                    f"An integer parameter ({data_type}) takes an int, not {type(value).__name__!r}",
+                )
+            limits = np.iinfo(data_type)
+            if not limits.min <= value <= limits.max:
+                raise TraitError(
+                    f"An integer parameter ({data_type}) takes an int that fits {data_type}, not {value}",
+                )
+            return value
+
         # A float is a float32 in the browser, so it must be finite there too.
         case "float32":
             if isinstance(value, bool) or not isinstance(value, (int, float)):
@@ -78,8 +110,6 @@ def _parse_value(data_type: DataType, value: object) -> float:
                 )
             return float(value)
 
-        # The other data types have no widget yet.
+        # A data type that raster-expr can add later, which has no widget.
         case _:
-            raise TraitError(
-                f"A {data_type} parameter has no widget yet. Only a float32 parameter has one.",
-            )
+            raise TraitError(f"A {data_type} parameter has no widget")
