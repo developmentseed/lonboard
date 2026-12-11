@@ -114,6 +114,19 @@ def test_a_file_of_float64_is_refused(tmp_path):
         GeoTIFFSource(geotiff)
 
 
+def test_an_interleaving_that_the_source_does_not_read_is_refused(
+    tmp_path,
+    monkeypatch,
+):
+    path = write_geotiff(tmp_path / "pixel.tif", gradient(3, 128, np.uint8))
+    geotiff = open_geotiff(path)
+    # Async-GeoTIFF has no file with another interleaving yet.
+    monkeypatch.setattr(GeoTIFF, "interleaving", "TILE")
+
+    with pytest.raises(ValueError, match="interleaving TILE"):
+        GeoTIFFSource(geotiff)
+
+
 def test_shader_trait_holds_the_compiled_expression(tmp_path):
     path = write_geotiff(tmp_path / "pixel.tif", gradient(3, 128, np.uint8))
     source = open_source(path)

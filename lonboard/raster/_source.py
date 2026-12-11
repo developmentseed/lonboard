@@ -140,7 +140,8 @@ class GeoTIFFSource(RasterSource["Tile"]):
 
         Raises:
             ValueError: If the data type of the GeoTIFF is not one of `int8`,
-                `int16`, `int32`, `uint8`, `uint16`, `uint32` and `float32`.
+                `int16`, `int32`, `uint8`, `uint16`, `uint32` and `float32`. Also if
+                the file is not pixel-interleaved or band-interleaved.
 
         """
         from async_geotiff.enums import Interleaving
@@ -150,13 +151,22 @@ class GeoTIFFSource(RasterSource["Tile"]):
         self._dtype = _storage_type(geotiff.dtype)
         self._name = f"geotiff-{next(_SOURCE_NUMBERS)}"
 
-        # The bands of a pixel are next to each other in a pixel-interleaved file,
-        # and each band is one plane in a band-separate file.
-        self._dimensions: tuple[Dimension, ...] = (
-            ("y", "x", "band")
-            if geotiff.interleaving == Interleaving.PIXEL
-            else ("band", "y", "x")
-        )
+        self._dimensions: tuple[Dimension, ...]
+        match geotiff.interleaving:
+            # The bands of a pixel are next to each other.
+            case Interleaving.PIXEL:
+                self._dimensions = ("y", "x", "band")
+
+            # Each band is one plane.
+            case Interleaving.BAND:
+                self._dimensions = ("band", "y", "x")
+
+            # An interleaving that Async-GeoTIFF reads in a later version, such as
+            # the tile interleaving of GDAL.
+            case other:
+                raise ValueError(
+                    f"The GeoTIFF has the interleaving {other}, and a source reads only pixel and band interleaving",
+                )
 
         # Overviews are listed finest first, and the grid has the coarsest level
         # first.
