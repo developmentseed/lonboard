@@ -18,7 +18,7 @@ from PIL import Image
 from test_utils import setup_map_widget
 
 from lonboard import Map, RasterLayer
-from lonboard.raster import GeoTIFFSource
+from lonboard.raster import COGSource
 from tests.geotiff_files import gradient, masked_quarter, pixel_names, write_geotiff
 
 if TYPE_CHECKING:
@@ -91,12 +91,12 @@ def run(coroutine: Coroutine[Any, Any, T]) -> T:
         return pool.submit(asyncio.run, coroutine).result()
 
 
-def open_source(path: Path) -> GeoTIFFSource:
+def open_source(path: Path) -> COGSource:
     geotiff = run(GeoTIFF.open(path.name, store=LocalStore(path.parent)))
-    return GeoTIFFSource(geotiff)
+    return COGSource(geotiff)
 
 
-def true_color_layer(source: GeoTIFFSource, **kwargs: Any) -> RasterLayer:
+def true_color_layer(source: COGSource, **kwargs: Any) -> RasterLayer:
     red, green, blue = source.input()
     return RasterLayer(source, render_tile=rx.rgb(red, green, blue), **kwargs)
 
@@ -174,7 +174,7 @@ def offset_on_map(
     return dx, dy
 
 
-def fetch(source: GeoTIFFSource, x: int, y: int, z: int) -> Tile:
+def fetch(source: COGSource, x: int, y: int, z: int) -> Tile:
     return run(source._fetch_tile(x, y, z))
 
 
@@ -190,7 +190,7 @@ def true_color_of_tile(tile: Tile) -> tuple[NDArray[np.uint8], NDArray[np.uint8]
 def check_textures(
     page_session: Page,
     layer: RasterLayer,
-    source: GeoTIFFSource,
+    source: COGSource,
 ) -> int:
     """Check that the textures of each tile that the map keeps have the true color.
 
