@@ -14,8 +14,10 @@ import type {
   ParameterValues,
   Pipeline,
   TileInputs,
+  TileOutput,
 } from "@developmentseed/raster-expr-webgpu-runtime";
 import {
+  createParameterValues,
   dispatch,
   readBackColors,
   uploadInputs,
@@ -67,7 +69,7 @@ export interface TileIndex {
   readonly z: number;
 }
 
-/** One tile that deck.gl keeps: the textures of its color. */
+/** One tile that deck.gl keeps: its arrays on the GPU, and the textures of its color. */
 export interface TileRecord {
   /** The position of the tile in the tile grid. */
   readonly index: TileIndex;
@@ -76,13 +78,18 @@ export interface TileRecord {
   /** The height of the tile in pixels. */
   readonly height: number;
   /**
-   * The bytes of the textures of the tile. deck.gl removes tiles that it does
-   * not show when the sum is above `maxCacheByteSize`.
+   * The bytes of the arrays and the masks of the tile on the device of the
+   * runtime, and of its textures on the device of deck.gl. deck.gl removes
+   * tiles that it does not show when the sum is above `maxCacheByteSize`.
    */
   readonly byteLength: number;
+  /** The arrays and the masks of the tile on the device of the runtime. */
+  readonly inputs: TileInputs;
   /** The color of the tile on the device of deck.gl. */
   readonly textures: ColorTextures;
-  /** Whether the textures are destroyed. */
+  /** The generation of the values of the parameters that the textures show. */
+  shown: number;
+  /** Whether the arrays and the textures are destroyed. */
   released: boolean;
 }
 
@@ -96,9 +103,37 @@ export interface DrawnTile extends TextureBytes {
   readonly height: number;
 }
 
+/** The count of each step that a runner takes on the GPU. Tests read it. */
+export interface RunnerCounters {
+  /** The pipelines that the runner made. It makes one, when it is made. */
+  pipelines: number;
+  /** The tiles whose arrays the runner uploaded to the GPU. */
+  uploads: number;
+  /** The tiles whose arrays are on the GPU now: uploaded, and not freed. */
+  inputsOnGpu: number;
+  /** The runs of the program on one tile. */
+  dispatches: number;
+  /** The runs of the program on each tile that deck.gl keeps, after a change. */
+  passes: number;
+}
+
+/** What the owner of a runner hears from it. */
+export interface RunnerListener {
+  /** A pass wrote new colors into the textures of the tiles. */
+  readonly onPass: () => void;
+  /** A pass failed. The tiles keep the colors that they had. */
+  readonly onPassError: (error: unknown) => void;
+}
+
 /** The bytes of one pixel of the two textures of a tile. */
 const TEXTURE_BYTES =
   TEXTURE_BYTES_PER_PIXEL.rgba8unorm + TEXTURE_BYTES_PER_PIXEL.r8unorm;
+
+/**
+ * The bytes of one pixel of an output in the buffer of a read back, as the
+ * runtime documents `readBack`.
+ */
+const READ_BACK_BYTES_PER_PIXEL = 8;
 
 /**
  * Runs a program on the tiles of a deck.gl-raster layer, and gives deck.gl the
@@ -106,21 +141,66 @@ const TEXTURE_BYTES =
  *
  * The runtime runs on its own WebGPU device, and deck.gl draws with WebGL2.
  * So the output of each tile goes back to the CPU, and then into the textures
- * of the tile on the device of deck.gl. The arrays of a tile are freed on the
- * GPU when its colors are on the CPU.
+ * of the tile on the device of deck.gl. The arrays of a tile stay on the GPU
+ * while deck.gl keeps the tile, so that a change of a parameter runs the
+ * program again with no new upload.
  */
 export class TileRunner {
   /** The device of the runtime. */
   private readonly device: GPUDevice;
   /** The program that runs on each tile. */
   private readonly program: RunningProgram;
+  /** What the owner of the runner hears from it. */
+  private readonly listener: RunnerListener;
   /** The tiles that deck.gl keeps. */
   private readonly records = new Set<TileRecord>();
+  /** The value of each parameter, by its slot, as the buffer of the values holds it. */
+  private readonly values: (number | boolean)[];
+  /** One more at each change of a parameter. */
+  private generation = 0;
+  /** Whether a loop of passes runs. */
+  private passing = false;
+  /** Whether the device of the runtime is lost. The runner then runs nothing. */
+  private lost = false;
+  /** The count of each step that the runner takes on the GPU. */
+  readonly counters: RunnerCounters = {
+    pipelines: 0,
+    uploads: 0,
+    inputsOnGpu: 0,
+    dispatches: 0,
+    passes: 0,
+  };
+
+  /**
+   * Make a runner of the pipeline of a shader on the device of the runtime,
+   * with the default value of each parameter.
+   */
+  static create(
+    device: GPUDevice,
+    pipeline: Pipeline,
+    listener: RunnerListener,
+  ): TileRunner {
+    const values = createParameterValues(pipeline);
+    const runner = new TileRunner(device, { pipeline, values }, listener);
+    runner.counters.pipelines += 1;
+    return runner;
+  }
 
   /** Make a runner of `program` on the device of the runtime. */
-  constructor(device: GPUDevice, program: RunningProgram) {
+  private constructor(
+    device: GPUDevice,
+    program: RunningProgram,
+    listener: RunnerListener,
+  ) {
     this.device = device;
     this.program = program;
+    this.listener = listener;
+    this.values = program.pipeline.parameters.map(
+      (parameter) => parameter.default,
+    );
+    void device.lost.then(() => {
+      this.lost = true;
+    });
   }
 
   /** The number of tiles that deck.gl keeps. */
@@ -146,13 +226,15 @@ export class TileRunner {
     const { device, index, signal } = options;
     const { width, height } = tile;
     const inputs = this.upload(tile);
+    const shown = this.generation;
     let color: Color;
     try {
       color = await this.run(inputs);
-    } finally {
-      inputs.destroy();
+      signal?.throwIfAborted();
+    } catch (error) {
+      this.free(inputs);
+      throw error;
     }
-    signal?.throwIfAborted();
 
     const textures = createColorTextures(
       device,
@@ -166,11 +248,18 @@ export class TileRunner {
       index,
       width,
       height,
-      byteLength: width * height * TEXTURE_BYTES,
+      byteLength: width * height * TEXTURE_BYTES + inputByteLength(tile),
+      inputs,
       textures,
+      shown,
       released: false,
     };
     this.records.add(record);
+
+    // A parameter that changed while the tile loaded needs one more run.
+    if (record.shown !== this.generation) {
+      this.startPasses();
+    }
     return record;
   }
 
@@ -190,7 +279,7 @@ export class TileRunner {
     return { renderPipeline };
   }
 
-  /** Destroy the textures of a tile. Call it from `onTileUnload`. */
+  /** Destroy the arrays and the textures of a tile. Call it from `onTileUnload`. */
   release(record: TileRecord | null | undefined): void {
     if (record === null || record === undefined || record.released) {
       return;
@@ -198,7 +287,31 @@ export class TileRunner {
 
     this.records.delete(record);
     record.released = true;
+    this.free(record.inputs);
     destroyColorTextures(record.textures);
+  }
+
+  /**
+   * Set the value of a parameter, and run the program again on each tile that
+   * deck.gl keeps, with no new upload.
+   *
+   * One pass runs at a time. A change during a pass waits for it, and the next
+   * pass takes the newest values, so the values between are not drawn. A value
+   * that the parameter has already runs nothing, and a runner on a lost device
+   * runs no pass.
+   *
+   * This method throws the `TypeError` or the `RangeError` of the runtime for a
+   * value that the parameter cannot take.
+   */
+  setParameter(slot: number, value: number | boolean): void {
+    if (Object.is(this.values[slot], value)) {
+      return;
+    }
+
+    this.program.values.set(slot, value);
+    this.values[slot] = value;
+    this.generation += 1;
+    this.startPasses();
   }
 
   /**
@@ -243,13 +356,26 @@ export class TileRunner {
       return mask;
     });
     const { width, height } = tile;
-    return uploadInputs(this.device, { width, height, inputs, masks });
+    const uploaded = uploadInputs(this.device, {
+      width,
+      height,
+      inputs,
+      masks,
+    });
+    this.counters.uploads += 1;
+    this.counters.inputsOnGpu += 1;
+    return uploaded;
+  }
+
+  /** Free the arrays and the masks of a tile on the GPU. */
+  private free(inputs: TileInputs): void {
+    inputs.destroy();
+    this.counters.inputsOnGpu -= 1;
   }
 
   /** Dispatch the program on the inputs of a tile, and read its colors back. */
   private async run(inputs: TileInputs): Promise<Color> {
-    const { pipeline, values } = this.program;
-    const output = dispatch(pipeline, inputs, values);
+    const output = this.dispatch(inputs);
     try {
       const [color] = await readBackColors([output]);
       return color as Color;
@@ -257,4 +383,135 @@ export class TileRunner {
       output.destroy();
     }
   }
+
+  /** Dispatch the program on the inputs of a tile, with the values as they are now. */
+  private dispatch(inputs: TileInputs): TileOutput {
+    const { pipeline, values } = this.program;
+    this.counters.dispatches += 1;
+    return dispatch(pipeline, inputs, values);
+  }
+
+  /** Start the loop of passes, unless it runs: it takes the newest values. */
+  private startPasses(): void {
+    if (this.passing) {
+      return;
+    }
+
+    this.passing = true;
+    void this.passLoop();
+  }
+
+  /**
+   * Run passes until each tile shows the newest values, and stop at the first
+   * pass that fails. The loop stops in the same task as its last check, so a
+   * change after that check starts a new loop.
+   */
+  private async passLoop(): Promise<void> {
+    for (;;) {
+      const generation = this.generation;
+      const stale = [...this.records].filter(
+        (record) => record.shown !== generation,
+      );
+      if (stale.length === 0 || this.lost) {
+        this.passing = false;
+        return;
+      }
+
+      try {
+        await this.pass(stale, generation);
+      } catch (error) {
+        this.passing = false;
+        this.listener.onPassError(error);
+        return;
+      }
+    }
+  }
+
+  /**
+   * Run the program on each tile of `stale` with the values of `generation`,
+   * and write the colors into the textures of the tiles.
+   */
+  private async pass(
+    stale: readonly TileRecord[],
+    generation: number,
+  ): Promise<void> {
+    const outputs = stale.map((record) => this.dispatch(record.inputs));
+    try {
+      const colors = await this.readBack(outputs);
+      stale.forEach((record, position) => {
+        const color = colors[position];
+        // deck.gl can drop a tile while its run is on the GPU.
+        if (color !== undefined && !record.released) {
+          writeColorTextures(record.textures, color);
+          record.shown = generation;
+        }
+      });
+    } finally {
+      for (const output of outputs) {
+        output.destroy();
+      }
+    }
+
+    this.counters.passes += 1;
+    this.listener.onPass();
+  }
+
+  /**
+   * Read the colors of the outputs back, in groups that each fit one buffer
+   * of the device, as the runtime asks.
+   */
+  private async readBack(outputs: readonly TileOutput[]): Promise<Color[]> {
+    const groups = readBackGroups(
+      outputs,
+      ({ width, height }) => width * height * READ_BACK_BYTES_PER_PIXEL,
+      this.device.limits.maxBufferSize,
+    );
+    const colors: Color[] = [];
+    for (const group of groups) {
+      colors.push(...(await readBackColors(group)));
+    }
+    return colors;
+  }
+}
+
+/**
+ * Split `items` in groups, in order, so that the bytes of each group are at
+ * most `limit`. An item that is larger than `limit` is a group of its own,
+ * which the runtime refuses with an error.
+ */
+export function readBackGroups<T>(
+  items: readonly T[],
+  bytesOf: (item: T) => number,
+  limit: number,
+): T[][] {
+  const groups: T[][] = [];
+  let group: T[] = [];
+  let bytes = 0;
+  for (const item of items) {
+    const size = bytesOf(item);
+    if (group.length > 0 && bytes + size > limit) {
+      groups.push(group);
+      group = [];
+      bytes = 0;
+    }
+
+    group.push(item);
+    bytes += size;
+  }
+  if (group.length > 0) {
+    groups.push(group);
+  }
+  return groups;
+}
+
+/** Return the bytes of the arrays and the masks of a tile. */
+function inputByteLength(tile: SourceTile): number {
+  let bytes = 0;
+  for (const { data } of tile.arrays.values()) {
+    bytes += data.byteLength;
+  }
+  for (const mask of tile.masks.values()) {
+    bytes += mask.byteLength;
+  }
+  return bytes;
 }

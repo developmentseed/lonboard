@@ -16,14 +16,16 @@ from typing import (
     Unpack,
 )
 
+import ipywidgets
 import numpy as np
 from pyproj.transformer import Transformer
+from traitlets.traitlets import Instance
 
 import lonboard.traits as t
 from lonboard._geoarrow.ops import Bbox, WeightedCentroid
 from lonboard._version import __version__
 from lonboard.layer._base import BaseLayer
-from lonboard.raster import EncodedImage, RasterSource
+from lonboard.raster import EncodedImage, ParameterWidget, RasterSource
 from lonboard.raster._source import TileArrays, _require_raster_expr
 from lonboard.traits import ProjectionTrait, TileMatrixSetTrait
 
@@ -36,7 +38,8 @@ if TYPE_CHECKING:
     from morecantile import TileMatrixSet
     from numpy.typing import NDArray
     from pyproj import CRS
-    from raster_expr import Color
+    from raster_expr import Color, Parameter
+    from raster_expr.client import Program
 
     from lonboard.types.layer import RasterLayerKwargs
 
@@ -275,6 +278,9 @@ class RasterLayer(BaseLayer, Generic[T]):
     _bounds: Bbox | None
     _center: tuple[float, float] | None
 
+    _program: Program | None = None
+    """The program of the expression of the layer, or `None` for a callback."""
+
     def __init__(
         self,
         source: RasterSource[T],
@@ -348,6 +354,7 @@ class RasterLayer(BaseLayer, Generic[T]):
         # before the browser gets the shader and before a tile loads.
         program = Program(render_tile)
         source._check_program(program)
+        self._program = program
 
         self._init_tiles(
             fetch_tile=source._fetch_tile,
@@ -421,6 +428,66 @@ class RasterLayer(BaseLayer, Generic[T]):
         self.on_msg(handle_anywidget_dispatch)
         self._bounds = bounds
         self._center = center
+
+    def parameter(self, parameter: Parameter, /) -> ParameterWidget:
+        """Return the widget of a parameter of the expression of this layer.
+
+        The widget holds the value of the parameter, which the layer draws with. Link
+        a slider to its `value` with
+        [jsdlink][ipywidgets.widgets.widget_link.jsdlink], and the browser draws the
+        tiles again at each step of the slider. A step needs no new tile and no work
+        in Python. Python can set the value too.
+
+        !!! warning
+            Expressions are experimental. This API can change in a later version.
+
+        **Example:**
+
+        ```py
+        import raster_expr as rx
+        from ipywidgets import FloatSlider, jsdlink
+
+        threshold = rx.param(100.0)
+        red, green, blue, nir = naip
+        layer = RasterLayer(naip, render_tile=rx.rgb(rx.where(nir > threshold, nir, 0), red, green))
+
+        slider = FloatSlider(value=100.0, min=0.0, max=255.0)
+        jsdlink((slider, "value"), (layer.parameter(threshold), "value"))
+        slider
+        ```
+
+        Args:
+            parameter: A parameter of the expression of this layer, from `rx.param`.
+
+        Returns:
+            The widget of the parameter. Each call with one parameter returns the same
+            widget.
+
+        Raises:
+            TypeError: If `parameter` is not a parameter of raster-expr.
+            TraitError: If `parameter` is not a `float32` parameter. A parameter of
+                another data type has no widget yet.
+            ValueError: If the expression of this layer does not use `parameter`, or
+                if this layer draws the images of a `render_tile` callback.
+
+        """
+        if self._program is None:
+            raise ValueError(
+                "This layer draws the images of a render_tile callback, which has no parameter",
+            )
+
+        slot = self._program.slot_of(parameter)
+        for widget in self._parameters:
+            if widget._slot == slot:
+                return widget
+
+        widget = ParameterWidget(
+            slot=slot,
+            data_type=parameter.dtype,
+            value=parameter.default,
+        )
+        self._parameters = (*self._parameters, widget)
+        return widget
 
     @property
     def _bbox(self) -> Bbox:
@@ -622,6 +689,12 @@ class RasterLayer(BaseLayer, Generic[T]):
     `None` for a layer that draws the images of a `render_tile` callback. The browser
     reads it when it makes the layer, and does not follow a later change.
     """
+
+    _parameters = t.VariableLengthTuple(Instance(ParameterWidget)).tag(
+        sync=True,
+        **ipywidgets.widget_serialization,
+    )
+    """The widget of each parameter that `parameter` made, which the browser reads."""
 
     _tile_size = t.Int(512)
     """The pixel dimension of the tiles, usually a power of 2.

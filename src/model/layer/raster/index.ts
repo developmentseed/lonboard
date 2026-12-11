@@ -15,10 +15,7 @@ import {
 } from "@developmentseed/deck.gl-raster";
 import type { TileMatrixSet } from "@developmentseed/morecantile";
 import type { Pipeline } from "@developmentseed/raster-expr-webgpu-runtime";
-import {
-  createParameterValues,
-  createPipeline,
-} from "@developmentseed/raster-expr-webgpu-runtime";
+import { createPipeline } from "@developmentseed/raster-expr-webgpu-runtime";
 import type { WidgetModel } from "@jupyter-widgets/base";
 import memoizeOne from "memoize-one";
 import proj4 from "proj4";
@@ -32,15 +29,20 @@ import type { TileRecord } from "../../../gpu/raster/tile-runner.js";
 import { TileRunner } from "../../../gpu/raster/tile-runner.js";
 import { omitUndefined } from "../../../util.js";
 import { invoke } from "../../dispatch.js";
+import { initializeChildModels } from "../../initialize.js";
 import { BaseLayerModel } from "../base.js";
 import type { ArraysReply } from "./arrays.js";
 import { decodeTileArrays } from "./arrays.js";
+import { ParameterModel } from "./parameters.js";
 
 // These must be kept in sync with lonboard/layer/_raster.py
 const MSG_KIND = "raster-get-tile-data";
 const MSG_KIND_ERROR = "raster-error";
 
-/** The bytes of the textures of the tiles that a layer that draws an expression keeps. */
+/**
+ * The bytes of the tiles that a layer that draws an expression keeps: the
+ * arrays of each tile on the GPU, and its textures.
+ */
 const MAX_CACHE_BYTES = 256 * 1024 * 1024;
 
 type TileResponse =
@@ -95,6 +97,9 @@ export class RasterModel extends BaseLayerModel {
 
   /** Whether the WebGPU device of the runner is lost. The layer then loads no tile. */
   protected deviceLost = false;
+
+  /** The widget of each parameter of the expression, by the id of its model. */
+  protected parameters: Record<string, ParameterModel> = {};
 
   constructor(model: WidgetModel, updateStateCallback: () => void) {
     super(model, updateStateCallback);
@@ -338,12 +343,76 @@ export class RasterModel extends BaseLayerModel {
   private async makeTileRunner(shader: string): Promise<TileRunner> {
     const device = await gpuDevice();
     const pipeline = await this.makePipeline(device, shader);
-    const values = createParameterValues(pipeline);
-    const runner = new TileRunner(device, { pipeline, values });
+    const runner = TileRunner.create(device, pipeline, {
+      // A render of the layer draws the loaded tiles again, with the colors
+      // that the pass wrote into their textures: deck.gl-raster renders the
+      // loaded tiles again at each render of its layer.
+      onPass: () => this.updateStateCallback(),
+      onPassError: (error) => {
+        // A lost device has a text of its own.
+        if (!this.deviceLost) {
+          this.reportError(error);
+        }
+      },
+    });
     this.tileRunner = runner;
     tileRunnersForTests().set(this.model.model_id, runner);
     void device.lost.then(() => this.loseDevice());
+
+    // A widget can hold a value that differs from the default of the shader.
+    for (const parameter of Object.values(this.parameters)) {
+      this.setParameter(parameter);
+    }
     return runner;
+  }
+
+  async loadSubModels() {
+    await super.loadSubModels();
+    await this.initParameters();
+  }
+
+  /** Load the widget of each parameter, and follow the changes of the list. */
+  async initParameters() {
+    const initParametersCallback = async () => {
+      this.parameters = await initializeChildModels<ParameterModel>(
+        this.model.widget_manager,
+        this.model.get("_parameters"),
+        this.parameters,
+        async (childModel: WidgetModel) => {
+          const parameter = new ParameterModel(childModel, () =>
+            this.setParameter(parameter),
+          );
+          return parameter;
+        },
+      );
+    };
+
+    await initParametersCallback();
+
+    // Remove all existing change callbacks for this attribute
+    this.model.off("change:_parameters");
+
+    this.model.on("change:_parameters", initParametersCallback);
+
+    this.callbacks.set("change:_parameters", initParametersCallback);
+  }
+
+  /**
+   * Give the value of a parameter to the runner, which runs the shader again on
+   * each tile. A runner that is not made yet takes the values when it is made.
+   */
+  private setParameter(parameter: ParameterModel): void {
+    const runner = this.tileRunner;
+    if (runner === null) {
+      return;
+    }
+
+    try {
+      runner.setParameter(parameter.slot, parameter.value);
+    } catch (error) {
+      // The runtime refuses a value that the parameter cannot take.
+      this.reportError(error);
+    }
   }
 
   /**
@@ -457,6 +526,10 @@ export class RasterModel extends BaseLayerModel {
 
   finalize(): void {
     super.finalize();
+
+    for (const parameter of Object.values(this.parameters)) {
+      parameter.finalize();
+    }
 
     const id = this.model.model_id;
     void this.loadingTileRunner?.then(
