@@ -111,7 +111,7 @@ geotiff = await GeoTIFF.open(cog_path, store=store)
 
 
 # Define our render callback. It must return an instance of `EncodedImage`.
-def render_tile(tile: Tile) -> EncodedImage:
+def render(tile: Tile) -> EncodedImage:
     """Convert the array data from the GeoTIFF to an RGB PNG."""
 
     # Reshape from (bands, height, width) to (height, width, bands)
@@ -127,7 +127,7 @@ def render_tile(tile: Tile) -> EncodedImage:
     return EncodedImage(data=buf.getvalue(), media_type="image/png")
 
 # Create a RasterLayer and put it on a map
-layer = RasterLayer.from_geotiff(geotiff, render=render_tile)
+layer = RasterLayer.from_geotiff(geotiff, render=render)
 m = Map(layer)
 m
 ```
@@ -136,9 +136,9 @@ Voilà here's the COG displayed:
 
 ![](../../assets/initial-cog-example.jpg)
 
-### Debugging `render_tile`
+### Debugging `render`
 
-If you're having problems with `render_tile` raising exceptions (which should print in red below the map instance) or the COG isn't rendering as you expect, you can debug `render_tile` in isolation.
+If you're having problems with `render` raising exceptions (which should print in red below the map instance) or the COG isn't rendering as you expect, you can debug `render` in isolation.
 
 First, use [`GeoTIFF.fetch_tile`][async_geotiff.GeoTIFF.fetch_tile] to load one tile from your GeoTIFF into memory. In this case, we load the top-left tile from the COG.
 
@@ -146,13 +146,13 @@ First, use [`GeoTIFF.fetch_tile`][async_geotiff.GeoTIFF.fetch_tile] to load one 
 tile = await geotiff.fetch_tile(0, 0)
 ```
 
-Now, pass the `tile` into your `render_tile` callback:
+Now, pass the `tile` into your `render` callback:
 
 ```py
-render_tile(tile)
+render(tile)
 ```
 
-The result of `render_tile` (which must be an [`EncodedImage`][lonboard.raster.EncodedImage]) should automatically display.
+The result of `render` (which must be an [`EncodedImage`][lonboard.raster.EncodedImage]) should automatically display.
 
 ![](../../assets/raster-tile-debug.jpg)
 
