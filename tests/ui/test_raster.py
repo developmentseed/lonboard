@@ -100,7 +100,7 @@ def test_tile_matrix_set_tiles_not_refetched_on_rerender(page_session):
         requests.append((x, y, z))
         return png
 
-    layer = RasterLayer(
+    layer = RasterLayer._from_tiles(
         _tile_matrix_set=morecantile.tms.get("WebMercatorQuad"),
         _crs="EPSG:3857",
         _fetch_tile=fetch_tile,

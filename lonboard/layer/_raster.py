@@ -7,13 +7,11 @@ import traceback
 from contextlib import redirect_stderr, redirect_stdout
 from typing import (
     TYPE_CHECKING,
-    Any,
     Generic,
     Literal,
     Protocol,
     TypeVar,
     Unpack,
-    overload,
 )
 
 from pyproj.transformer import Transformer
@@ -242,51 +240,6 @@ class RasterLayer(BaseLayer, Generic[T]):
     The layer draws the images of a `render_tile` callback, which Python renders for
     each tile, or an expression of a [source][lonboard.raster.RasterSource], which
     the browser runs on the GPU for each tile.
-
-    **An expression of a source:** `RasterLayer(source, *, render_tile, **kwargs)`.
-    Python compiles the expression to a shader, and the browser runs the shader on
-    the GPU for each tile, with
-    [WebGPU](https://developer.mozilla.org/en-US/docs/Web/API/WebGPU_API). The tiles
-    of the source go to the browser as they are, and the browser draws the colors of
-    the shader. The page of the map needs a browser with WebGPU, on HTTPS or on
-    `localhost`.
-
-    !!! warning
-        Expressions are experimental. This API can change in a later version.
-
-    **Example:**
-
-    ```py
-    import raster_expr as rx
-    from async_geotiff import GeoTIFF
-
-    from lonboard import Map, RasterLayer
-    from lonboard.raster import GeoTIFFSource
-
-    geotiff = await GeoTIFF.open(path, store=store)
-    naip = GeoTIFFSource(geotiff)
-    red, green, blue, nir = naip.input()
-    layer = RasterLayer(naip, render_tile=rx.rgb(nir, red, green))
-    m = Map(layer)
-    ```
-
-    Args:
-        source: The data of the layer, such as a
-            [GeoTIFFSource][lonboard.raster.GeoTIFFSource]. It is the one positional
-            argument.
-
-    Keyword Args:
-        render_tile: The color of each pixel: an expression of `source.input()` that
-            ends in `rx.rgb` or `rx.rgba` of
-            [raster-expr](https://pypi.org/project/raster-expr/).
-        kwargs: Other attributes of the layer, such as `opacity`.
-
-    Raises:
-        TypeError: If `source` is not a source, such as a `GeoTIFF` in place of a
-            `GeoTIFFSource`. Also if `render_tile` is not a color of `rx.rgb` or
-            `rx.rgba`, or if it has no `source`.
-        ImportError: If raster-expr is not installed.
-
     """
 
     # Prevent garbage collection of async tasks before they complete.
@@ -299,61 +252,59 @@ class RasterLayer(BaseLayer, Generic[T]):
     _bounds: Bbox | None
     _center: tuple[float, float] | None
 
-    @overload
     def __init__(
-        self: RasterLayer[T],
+        self,
         source: RasterSource[T],
         /,
         *,
         render_tile: Color,
         **kwargs: Unpack[RasterLayerKwargs],
-    ) -> None: ...
-
-    # `self` is positional-only in each form, as `source` is in the first one.
-    @overload
-    def __init__(
-        self,
-        /,
-        *,
-        _tile_matrix_set: TileMatrixSet | None,
-        _crs: CRS,
-        _fetch_tile: FetchTile[T],
-        _render_tile: RenderTile[T],
-        _bounds: Bbox | None = None,
-        _center: tuple[float, float] | None = None,
-        **kwargs: Unpack[RasterLayerKwargs],
-    ) -> None: ...
-
-    # The class docs have the arguments of the first form. The second form is for
-    # `from_geotiff` and `from_pmtiles`.
-    def __init__(
-        self,
-        source: RasterSource[T] | None = None,
-        /,
-        *,
-        render_tile: Color | None = None,
-        **kwargs: Any,
     ) -> None:
-        """Create a RasterLayer."""
-        if source is not None:
-            self._init_from_source(source, render_tile=render_tile, **kwargs)
-            return
+        """Create a RasterLayer that draws an expression of a source.
 
-        if render_tile is not None:
-            raise TypeError(
-                "render_tile needs a source, as in RasterLayer(source, render_tile=...)",
-            )
+        Python compiles the expression to a shader, and the browser runs the shader
+        on the GPU for each tile, with
+        [WebGPU](https://developer.mozilla.org/en-US/docs/Web/API/WebGPU_API). The
+        tiles of the source go to the browser as they are, and the browser draws the
+        colors of the shader. The page of the map needs a browser with WebGPU, on
+        HTTPS or on `localhost`.
 
-        self._init_from_callback(**kwargs)
+        !!! warning
+            Expressions are experimental. This API can change in a later version.
 
-    def _init_from_source(
-        self,
-        source: RasterSource[T],
-        *,
-        render_tile: Color | None,
-        **kwargs: Unpack[RasterLayerKwargs],
-    ) -> None:
-        """Make a layer that draws the color expression `render_tile` of `source`."""
+        **Example:**
+
+        ```py
+        import raster_expr as rx
+        from async_geotiff import GeoTIFF
+
+        from lonboard import Map, RasterLayer
+        from lonboard.raster import GeoTIFFSource
+
+        geotiff = await GeoTIFF.open(path, store=store)
+        naip = GeoTIFFSource(geotiff)
+        red, green, blue, nir = naip.input()
+        layer = RasterLayer(naip, render_tile=rx.rgb(nir, red, green))
+        m = Map(layer)
+        ```
+
+        Args:
+            source: The data of the layer, such as a
+                [GeoTIFFSource][lonboard.raster.GeoTIFFSource].
+
+        Keyword Args:
+            render_tile: The color of each pixel: an expression of `source.input()`
+                that ends in `rx.rgb` or `rx.rgba` of
+                [raster-expr](https://pypi.org/project/raster-expr/).
+            kwargs: Other attributes of the layer, such as `opacity`.
+
+        Raises:
+            TypeError: If `source` is not a source, such as a `GeoTIFF` in place of a
+                `GeoTIFFSource`. Also if `render_tile` is not a color of `rx.rgb` or
+                `rx.rgba`.
+            ImportError: If raster-expr is not installed.
+
+        """
         if not isinstance(source, RasterSource):
             raise TypeError(
                 f"RasterLayer takes a source, such as GeoTIFFSource(geotiff), and not {type(source).__name__!r}",
@@ -365,7 +316,7 @@ class RasterLayer(BaseLayer, Generic[T]):
 
         if not isinstance(render_tile, Color):
             raise TypeError(
-                f"With a source, render_tile must be a color of rx.rgb or rx.rgba, not {type(render_tile).__name__!r}",
+                f"render_tile must be a color of rx.rgb or rx.rgba, not {type(render_tile).__name__!r}",
             )
 
         self._init_tiles(
@@ -381,8 +332,9 @@ class RasterLayer(BaseLayer, Generic[T]):
             **kwargs,
         )  # type: ignore
 
-    def _init_from_callback(
-        self,
+    # A staticmethod, as `from_pmtiles` and `from_geotiff` are: see the note there.
+    @staticmethod
+    def _from_tiles(
         *,
         _tile_matrix_set: TileMatrixSet | None,
         _crs: CRS,
@@ -391,8 +343,11 @@ class RasterLayer(BaseLayer, Generic[T]):
         _bounds: Bbox | None = None,
         _center: tuple[float, float] | None = None,
         **kwargs: Unpack[RasterLayerKwargs],
-    ) -> None:
-        """Make a layer that draws the images of a `render_tile` callback."""
+    ) -> RasterLayer[T]:
+        """Make a layer that draws the images of a `render_tile` callback.
+
+        `from_geotiff` and `from_pmtiles` make their layer with this function.
+        """
 
         def render_tile_wrapper(tile: T) -> EncodedImage | None:
             """Wrap render_tile to validate that it returns EncodedImage."""
@@ -404,13 +359,22 @@ class RasterLayer(BaseLayer, Generic[T]):
 
             return output
 
-        self._init_tiles(
+        # `__init__` takes a source. So this function makes the instance with
+        # `__new__`, and then runs the `__init__` of the base class.
+        layer = RasterLayer.__new__(RasterLayer)
+        layer._init_tiles(
             fetch_tile=_fetch_tile,
             render_tile=render_tile_wrapper,
             bounds=_bounds,
             center=_center,
         )
-        super().__init__(_tile_matrix_set=_tile_matrix_set, _crs=_crs, **kwargs)  # type: ignore
+        super(RasterLayer, layer).__init__(
+            _tile_matrix_set=_tile_matrix_set,
+            _crs=_crs,
+            **kwargs,
+        )  # type: ignore
+
+        return layer
 
     def _init_tiles(
         self,
@@ -522,7 +486,7 @@ class RasterLayer(BaseLayer, Generic[T]):
         kwargs.pop("max_zoom", None)
         kwargs.pop("extent", None)
 
-        return RasterLayer(
+        return RasterLayer._from_tiles(
             # PMTiles archives use standard Web Mercator XYZ tiles, which the
             # frontend renders when there's no tile matrix set.
             _tile_matrix_set=None,
@@ -604,7 +568,7 @@ class RasterLayer(BaseLayer, Generic[T]):
             wgs84_bounds[1] + (wgs84_bounds[3] - wgs84_bounds[1]) / 2,
         )
 
-        return RasterLayer(
+        return RasterLayer._from_tiles(
             _tile_matrix_set=tms,
             _crs=geotiff.crs,
             _fetch_tile=geotiff_fetch_tile,
