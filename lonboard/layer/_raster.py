@@ -44,7 +44,7 @@ if TYPE_CHECKING:
         from typing_extensions import Buffer
 
 
-# These must be kept in sync with src/model/layer/raster.ts
+# These must be kept in sync with src/model/layer/raster/index.ts
 MSG_KIND = "raster-get-tile-data"
 MSG_KIND_CANCEL = f"{MSG_KIND}-cancel"
 
