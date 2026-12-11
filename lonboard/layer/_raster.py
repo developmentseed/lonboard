@@ -7,6 +7,7 @@ import traceback
 from contextlib import redirect_stderr, redirect_stdout
 from typing import (
     TYPE_CHECKING,
+    Any,
     Generic,
     Literal,
     Protocol,
@@ -14,6 +15,7 @@ from typing import (
     Unpack,
 )
 
+import numpy as np
 from pyproj.transformer import Transformer
 
 import lonboard.traits as t
@@ -30,6 +32,7 @@ if TYPE_CHECKING:
     from async_geotiff import GeoTIFF, Overview, Tile
     from async_pmtiles import PMTilesReader
     from morecantile import TileMatrixSet
+    from numpy.typing import NDArray
     from pyproj import CRS
     from raster_expr import Color
 
@@ -213,8 +216,15 @@ def _send_tile_arrays(widget: RasterLayer, msg_id: str, tile: TileArrays) -> Non
                 ],
             },
         },
-        [memoryview(array.data).cast("B") for array in tile.arrays],
+        [_bytes_of(array.data) for array in tile.arrays],
     )
+
+
+def _bytes_of(array: NDArray[Any]) -> NDArray[np.uint8]:
+    """Return the bytes of a C-contiguous array as a flat array, with no copy."""
+    # Jupyter measures a buffer with `len()`, which is the count of bytes only for a
+    # flat array of bytes. With that count, it sends a large buffer with no copy.
+    return np.frombuffer(array, dtype=np.uint8)
 
 
 class RasterLayer(BaseLayer, Generic[T]):
