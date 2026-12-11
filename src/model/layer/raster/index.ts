@@ -286,8 +286,17 @@ export class RasterModel extends BaseLayerModel {
   protected reportError(error: unknown): void {
     // The text of a missing WebGPU names its cause, and the name of its class
     // says nothing more.
-    const message =
+    let message =
       error instanceof WebGpuUnavailableError ? error.message : String(error);
+
+    // A shader of raster-expr that WebGPU refuses is a bug of raster-expr, so
+    // the text says where to report it. The runtime gives this error no class
+    // of its own, so its first words tell it from each other error.
+    if (message.includes("WebGPU rejected the compute shader")) {
+      message +=
+        "\n\nA shader of raster-expr must not get this error. Report it, with the text above, at https://github.com/developmentseed/raster-expr/issues/new";
+    }
+
     if (this.reportedErrors.has(message)) {
       return;
     }
@@ -429,24 +438,11 @@ export class RasterModel extends BaseLayerModel {
     });
   }
 
-  render():
-    | TileLayer
-    | RasterTileLayer<TileData | null>
-    | RasterTileLayer<TileRecord | null> {
-    const tileMatrixSet = this.tileMatrixSet;
-    const converters = this.converters;
-    if (tileMatrixSet && converters && this.shader) {
-      return this.renderExpression(
-        this.tilesetDescriptor(tileMatrixSet, converters),
-      );
-    }
-
-    if (tileMatrixSet && converters) {
-      return this.renderTileMatrixSet(
-        this.tilesetDescriptor(tileMatrixSet, converters),
-      );
-    }
-
+  /**
+   * Render the images of Python in the Web Mercator tile grid of deck.gl (the
+   * XYZ indexing of OSM), each tile with a `BitmapLayer`.
+   */
+  renderWebMercatorTiles(): TileLayer<TileData | null> {
     return new TileLayer<TileData | null>({
       ...this.baseLayerProps(),
       ...this.layerProps(),
@@ -473,6 +469,24 @@ export class RasterModel extends BaseLayerModel {
         });
       },
     });
+  }
+
+  render():
+    | TileLayer
+    | RasterTileLayer<TileData | null>
+    | RasterTileLayer<TileRecord | null> {
+    const tileMatrixSet = this.tileMatrixSet;
+    const converters = this.converters;
+    if (!tileMatrixSet || !converters) {
+      return this.renderWebMercatorTiles();
+    }
+
+    const tilesetDescriptor = this.tilesetDescriptor(tileMatrixSet, converters);
+    if (this.shader) {
+      return this.renderExpression(tilesetDescriptor);
+    }
+
+    return this.renderTileMatrixSet(tilesetDescriptor);
   }
 
   finalize(): void {
