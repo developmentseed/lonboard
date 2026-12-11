@@ -107,6 +107,17 @@ def test_a_source_has_the_length_of_its_bands(tmp_path):
     assert len(open_source(path)) == 3
 
 
+def test_the_tileset_of_a_source_has_the_overviews_coarsest_first(tmp_path):
+    path = write_geotiff(tmp_path / "pixel.tif", gradient(3, 128, np.uint8))
+    tileset = open_source(path)._tileset
+
+    assert [level.width for level in tileset.levels] == [32, 64, 128]
+    assert [level.transform.a for level in tileset.levels] == pytest.approx(
+        [0.04, 0.02, 0.01],
+    )
+    assert tileset.crs.to_epsg() == 4326
+
+
 def test_indexing_and_unpacking_a_source_give_the_bands_of_its_input(tmp_path):
     path = write_geotiff(tmp_path / "pixel.tif", gradient(3, 128, np.uint8))
     source = open_source(path)
