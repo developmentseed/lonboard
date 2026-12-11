@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from pyproj import CRS
@@ -14,11 +13,11 @@ if TYPE_CHECKING:
     from collections.abc import Callable
 
     from morecantile import TileMatrixSet
-    from raster_expr.client import Program
     from traitlets.traitlets import HasTraits, TraitType
 
     from lonboard.layer import RasterLayer
     from lonboard.raster import EncodedImage, RasterSource
+    from lonboard.raster._drawing import Callback, Expression
 
 
 def serialize_crs(crs: CRS, _obj: Any) -> dict:
@@ -98,28 +97,6 @@ class TileMatrixSetTrait(FixedErrorTraitType):
             self.error(obj, value, info="to be a valid TileMatrixSet dict")
 
 
-@dataclass(frozen=True)
-class Expression:
-    """What a layer of a source draws: a color of raster-expr, parsed."""
-
-    source: RasterSource
-    """The source of the layer, which gives the arrays of each tile."""
-
-    program: Program
-    """The program of the color, which gives the slot of each parameter."""
-
-    shader: str
-    """The JSON text of the shader of the program, which the browser runs."""
-
-
-@dataclass(frozen=True)
-class Callback:
-    """What a layer of a callback draws: the images that a callback renders."""
-
-    render_tile: Callable[[Any], EncodedImage | None]
-    """The callback, with a check that it returns an `EncodedImage` or `None`."""
-
-
 class RasterRenderTrait(FixedErrorTraitType):
     """Validation for the `render` of a RasterLayer: what the layer draws.
 
@@ -157,6 +134,10 @@ class RasterRenderTrait(FixedErrorTraitType):
         from raster_expr import Color
         from raster_expr.client import Program
 
+        # `lonboard.raster` imports `lonboard.traits`, so this module imports from
+        # it at the call, and not at the top.
+        from lonboard.raster._drawing import Expression
+
         if not isinstance(value, Color):
             self.error(obj, value, info="a color of rx.rgb or rx.rgba")
 
@@ -179,6 +160,8 @@ class RasterRenderTrait(FixedErrorTraitType):
                 value,
                 info="a callback that renders a tile, because this layer draws the images of a callback (a color draws with RasterLayer(COGSource(geotiff), render=...))",
             )
+
+        from lonboard.raster._drawing import Callback
 
         return Callback(render_tile=_checked(value))
 

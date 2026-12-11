@@ -26,9 +26,9 @@ from lonboard._geoarrow.ops import Bbox, WeightedCentroid
 from lonboard._version import __version__
 from lonboard.layer._base import BaseLayer
 from lonboard.raster import EncodedImage, ParameterWidget, RasterSource
+from lonboard.raster._drawing import Callback, Expression
 from lonboard.raster._source import TileArrays, _require_raster_expr
 from lonboard.traits import ProjectionTrait, RasterRenderTrait, TileMatrixSetTrait
-from lonboard.traits._raster import Callback, Expression
 
 if TYPE_CHECKING:
     import sys
