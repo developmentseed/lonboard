@@ -22,14 +22,14 @@ import type { WidgetModel } from "@jupyter-widgets/base";
 import memoizeOne from "memoize-one";
 import proj4 from "proj4";
 import type { Converter, PROJJSONDefinition } from "proj4/dist/lib/core.js";
-import { gpuDevice, WebGpuUnavailableError } from "../../gpu/device.js";
-import type { TileRecord } from "../../gpu/raster/tile-runner.js";
-import { TileRunner } from "../../gpu/raster/tile-runner.js";
-import { omitUndefined } from "../../util.js";
-import { invoke } from "../dispatch.js";
-import { BaseLayerModel } from "./base.js";
-import type { ArraysReply } from "./raster-arrays.js";
-import { decodeTileArrays } from "./raster-arrays.js";
+import { gpuDevice, WebGpuUnavailableError } from "../../../gpu/device.js";
+import type { TileRecord } from "../../../gpu/raster/tile-runner.js";
+import { TileRunner } from "../../../gpu/raster/tile-runner.js";
+import { omitUndefined } from "../../../util.js";
+import { invoke } from "../../dispatch.js";
+import { BaseLayerModel } from "../base.js";
+import type { ArraysReply } from "./arrays.js";
+import { decodeTileArrays } from "./arrays.js";
 
 // These must be kept in sync with lonboard/layer/_raster.py
 const MSG_KIND = "raster-get-tile-data";

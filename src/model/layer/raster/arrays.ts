@@ -4,7 +4,7 @@ import type {
   InputAxis,
   StorageType,
 } from "@developmentseed/raster-expr-webgpu-runtime";
-import type { SourceTile } from "../../gpu/raster/tile-runner.js";
+import type { SourceTile } from "../../../gpu/raster/tile-runner.js";
 
 /** One array of an `arrays` reply: its name, its data type and its axes. */
 export interface ArrayDescription {
