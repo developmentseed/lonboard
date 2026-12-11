@@ -438,6 +438,9 @@ class RasterLayer(BaseLayer, Generic[T]):
         tiles again at each step of the slider. A step needs no new tile and no work
         in Python. Python can set the value too.
 
+        One slider can move a parameter in two layers: link it to the widget of the
+        parameter of each layer.
+
         !!! warning
             Expressions are experimental. This API can change in a later version.
 
@@ -453,6 +456,8 @@ class RasterLayer(BaseLayer, Generic[T]):
 
         slider = FloatSlider(value=100.0, min=0.0, max=255.0)
         jsdlink((slider, "value"), (layer.parameter(threshold), "value"))
+        # The same slider moves the threshold of a second layer too.
+        jsdlink((slider, "value"), (other_layer.parameter(threshold), "value"))
         slider
         ```
 

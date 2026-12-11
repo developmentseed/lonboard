@@ -15,6 +15,7 @@ from test_raster_expression import (
     LOSE_DEVICE,
     PIXEL_ZOOM,
     READ_TEXTURES,
+    VIEW_STATE,
     canvas_image,
     color_matches,
     fetch,
@@ -25,11 +26,14 @@ from test_raster_expression import (
     wait_for_error,
     wait_for_tiles,
 )
+from test_utils import setup_map_widget
 
-from lonboard import RasterLayer
+from lonboard import Map, RasterLayer
 from tests.geotiff_files import gradient, pixel_names, write_geotiff
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from async_geotiff import Tile
     from numpy.typing import NDArray
     from PIL import Image
@@ -133,10 +137,28 @@ def check_textures(
 
     Return the number of tiles.
     """
+    return check_colors(
+        page_session,
+        layer,
+        source,
+        lambda data: threshold_color(data, threshold),
+    )
+
+
+def check_colors(
+    page_session: Page,
+    layer: RasterLayer,
+    source: COGSource,
+    color_of: Callable[[NDArray[np.uint8]], NDArray[np.uint8]],
+) -> int:
+    """Check that the textures of each tile have the colors of its bands.
+
+    `color_of` gives the colors of the bands of a tile. Return the number of tiles.
+    """
     tiles = page_session.evaluate(READ_TEXTURES, layer.model_id)
     for tile in tiles:
         fetched: Tile = fetch(source, tile["x"], tile["y"], tile["z"])
-        expected = threshold_color(fetched.array.data, threshold)
+        expected = color_of(fetched.array.data)
         drawn = np.frombuffer(base64.b64decode(tile["color"]), np.uint8)
         np.testing.assert_array_equal(drawn.reshape(expected.shape), expected)
     return len(tiles)
@@ -540,3 +562,49 @@ def test_a_value_that_a_parameter_cannot_take_shows_its_error(page_session, tmp_
     assert check_textures(page_session, layer, source, 100) == before["tiles"]
     # The widget in Python refuses the value, and keeps the one before it.
     assert widget.value == 100
+
+
+@pytest.mark.usefixtures("solara_test")
+def test_one_slider_moves_a_parameter_of_two_layers(page_session, tmp_path):
+    path = write_geotiff(tmp_path / "gradient.tif", gradient(3, 256, np.uint8))
+    threshold = rx.param(100.0)
+    first_source = open_source(path)
+    first = threshold_layer(first_source, threshold)
+    # The second expression uses `gain` first, so `threshold` has another slot.
+    second_source = open_source(path)
+    gain = rx.param(1.0)
+    red, green, blue = second_source
+    color = rx.rgb(
+        (red * gain).astype("uint32"),
+        rx.where(green > threshold, green, 0),
+        blue,
+    )
+    second = RasterLayer(second_source, render_tile=color)
+    slider = FloatSlider(value=100.0, min=0.0, max=255.0)
+    for layer in (first, second):
+        jsdlink((slider, "value"), (layer.parameter(threshold), "value"))
+    assert first.parameter(threshold)._slot != second.parameter(threshold)._slot
+    m = Map([first, second], view_state=VIEW_STATE)
+    m.basemap = None
+    setup_map_widget(page_session, m)
+    assert wait_for_tiles(page_session, first) > 0
+    assert wait_for_tiles(page_session, second) > 0
+    first_passes = counters(page_session, first)["passes"]
+    second_passes = counters(page_session, second)["passes"]
+
+    slider.value = 180.0
+    first_after = wait_for_passes(page_session, first, first_passes + 1)
+    second_after = wait_for_passes(page_session, second, second_passes + 1)
+
+    def second_color(data: NDArray[np.uint8]) -> NDArray[np.uint8]:
+        red, green, blue = data
+        alpha = np.full_like(red, 255)
+        return np.stack([red, np.where(green > 180.0, green, 0), blue, alpha], axis=-1)
+
+    assert (
+        check_textures(page_session, first, first_source, 180.0) == first_after["tiles"]
+    )
+    assert (
+        check_colors(page_session, second, second_source, second_color)
+        == (second_after["tiles"])
+    )
