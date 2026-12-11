@@ -23,6 +23,7 @@ import {
   uploadInputs,
 } from "@developmentseed/raster-expr-webgpu-runtime";
 import type { Device } from "@luma.gl/core";
+import { sameShaderInputs } from "./shader-inputs.js";
 import type { ColorTextures, TextureBytes } from "./textures.js";
 import {
   createColorTextures,
@@ -105,7 +106,7 @@ export interface DrawnTile extends TextureBytes {
 
 /** The count of each step that a runner takes on the GPU. Tests read it. */
 export interface RunnerCounters {
-  /** The pipelines that the runner made. It makes one, when it is made. */
+  /** The pipelines that the runner ran: one when it is made, and one for each new shader. */
   pipelines: number;
   /** The tiles whose arrays the runner uploaded to the GPU. */
   uploads: number;
@@ -149,21 +150,21 @@ const READ_BACK_BYTES_PER_PIXEL = 8;
  * The runtime runs on its own WebGPU device, and deck.gl draws with WebGL2.
  * So the output of each tile goes back to the CPU, and then into the textures
  * of the tile on the device of deck.gl. The arrays of a tile stay on the GPU
- * while deck.gl keeps the tile, so that a change of a parameter runs the
- * program again with no new upload.
+ * while deck.gl keeps the tile, so that a change of a parameter, or a new
+ * shader that reads the same arrays, runs again with no new upload.
  */
 export class TileRunner {
   /** The device of the runtime. */
   private readonly device: GPUDevice;
   /** The program that runs on each tile. */
-  private readonly program: RunningProgram;
+  private program: RunningProgram;
   /** What the owner of the runner hears from it. */
   private readonly listener: RunnerListener;
   /** The tiles that deck.gl keeps. */
   private readonly records = new Set<TileRecord>();
   /** The value of each parameter, by its slot, as the buffer of the values holds it. */
-  private readonly values: (number | boolean)[];
-  /** One more at each change of a parameter. */
+  private values: (number | boolean)[];
+  /** One more at each change of a parameter, and at each new program. */
   private generation = 0;
   /** Whether a loop of passes runs. */
   private passing = false;
@@ -328,6 +329,61 @@ export class TileRunner {
   }
 
   /**
+   * Whether the runner can run `pipeline` on the arrays of its tiles: the
+   * pipeline is on the device of the runner, and its shader reads the same
+   * arrays as the shader that runs now.
+   */
+  canRun(pipeline: Pipeline): boolean {
+    return (
+      pipeline.device === this.device &&
+      sameShaderInputs(this.program.pipeline, pipeline)
+    );
+  }
+
+  /**
+   * Run the pipeline of a new shader on each tile that deck.gl keeps, on the
+   * arrays that are on the GPU, with no new upload. The old values of the
+   * parameters are freed. The tiles keep the colors of the old shader until a
+   * pass writes the new ones. One pass runs at a time, as for a change of a
+   * parameter, so the next pass takes the newest shader.
+   *
+   * `values` holds the value of each slot that a widget gives, and each other
+   * slot takes its default. This method returns the error of each value that
+   * the new shader refuses, and that slot takes its default.
+   *
+   * This method throws an `Error` for a pipeline that {@link TileRunner.canRun}
+   * refuses.
+   */
+  setProgram(
+    pipeline: Pipeline,
+    values: ReadonlyMap<number, number | boolean>,
+  ): unknown[] {
+    if (!this.canRun(pipeline)) {
+      throw new Error("The arrays of the tiles do not fit the new shader");
+    }
+
+    const program = { pipeline, values: createParameterValues(pipeline) };
+    const current = pipeline.parameters.map((parameter) => parameter.default);
+    const errors: unknown[] = [];
+    for (const [slot, value] of values) {
+      try {
+        program.values.set(slot, value);
+        current[slot] = value;
+      } catch (error) {
+        errors.push(error);
+      }
+    }
+
+    this.program.values.destroy();
+    this.program = program;
+    this.values = current;
+    this.counters.pipelines += 1;
+    this.generation += 1;
+    this.startPasses();
+    return errors;
+  }
+
+  /**
    * Return the bytes in the textures of each tile that deck.gl keeps, which
    * are the bytes that the map draws. This is for tests, which compare them
    * with a reference on the CPU.
@@ -343,7 +399,7 @@ export class TileRunner {
 
   /**
    * Destroy the values of the program and each tile, when the layer goes or
-   * draws another shader. The runner then loads no tile.
+   * draws a shader that reads other arrays. The runner then loads no tile.
    */
   destroy(): void {
     this.state = "destroyed";

@@ -452,7 +452,8 @@ class RasterLayer(BaseLayer, Generic[T]):
     def _send_drawing(self, _change: dict[str, Any]) -> None:
         """Send the new drawing to the browser in one message.
 
-        The browser then drops each tile and asks for the tiles in view again.
+        For an expression, the browser runs the new shader on the tiles that it
+        has. For a callback, it asks for each tile in view again.
         """
         with self.hold_sync():
             match self._drawing:
@@ -728,17 +729,21 @@ class RasterLayer(BaseLayer, Generic[T]):
 
     For a layer of a source, this is a color of `rx.rgb` or `rx.rgba` of
     [raster-expr](https://pypi.org/project/raster-expr/): an expression of the bands of
-    the source. Set a new color, and the map draws it. The browser then asks Python
-    for each tile in view again.
+    the source. Set a new color, and the map draws it at once. The browser runs the
+    new shader on the tiles that it has, with no new request to Python. Each tile
+    keeps its old colors until its new colors are ready.
 
     For a layer of [from_geotiff][lonboard.RasterLayer.from_geotiff] or
     [from_pmtiles][lonboard.RasterLayer.from_pmtiles], this is the callback that
-    renders each tile. Set a new callback, and the map draws its images.
+    renders each tile. Set a new callback, and the browser asks Python for each tile
+    in view again, with the new callback.
 
     A value that the layer cannot draw raises a `TraitError` at the line of the
     assignment, and the layer keeps the value that it had. Such a value is a color
     that reads an array that the source does not give, or a color for a layer of a
-    callback.
+    callback. If the browser cannot run the shader of a new color, the text under
+    the map gives the error, and the map keeps the old colors. `render` is then the
+    new color.
 
     !!! warning
         Expressions are experimental. This API can change in a later version.
@@ -746,9 +751,14 @@ class RasterLayer(BaseLayer, Generic[T]):
     **Example:**
 
     ```py
+    from IPython.display import display
+    from sidecar import Sidecar
+
     red, green, blue, nir = naip
     layer = RasterLayer(naip, render=rx.rgb(nir, red, green))
     m = Map(layer)
+    with Sidecar(title="Map", anchor="split-right"):
+        display(m)
     ```
 
     In a later cell, the map draws the NDVI in gray:
@@ -780,7 +790,9 @@ class RasterLayer(BaseLayer, Generic[T]):
     _render_version = t.Int(0)
     """The count of the values that `render` took.
 
-    When it changes, the browser drops each tile and asks for the tiles in view again.
+    When it changes, the browser draws the new value of `render`. For an expression,
+    it runs the new shader on the tiles that it has. For a callback, it asks for each
+    tile in view again.
     """
 
     _tile_size = t.Int(512)
