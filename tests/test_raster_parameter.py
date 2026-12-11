@@ -98,16 +98,71 @@ def test_a_float32_parameter_refuses_a_value_that_is_not_a_finite_float32(
     assert widget.value == 100.0
 
 
-def test_a_parameter_of_another_data_type_has_no_widget_yet(tmp_path):
-    threshold = rx.param(100)
+def integer_layer(tmp_path: Path, threshold: rx.Parameter) -> RasterLayer:
+    """Return a layer that compares the red band with an integer `threshold`."""
     path = write_geotiff(tmp_path / "gradient.tif", gradient(3, 128, np.uint8))
     source = open_source(path)
     red, green, blue = source
-    color = rx.rgb(rx.where(red.astype("int32") > threshold, red, 0), green, blue)
-    layer = RasterLayer(source, render_tile=color)
+    above = red.astype(threshold.dtype) > threshold
+    return RasterLayer(source, render_tile=rx.rgb(rx.where(above, red, 0), green, blue))
 
-    with pytest.raises(TraitError, match="int32 parameter has no widget yet"):
-        layer.parameter(threshold)
+
+def bool_layer(tmp_path: Path, show: rx.Parameter) -> RasterLayer:
+    """Return a layer that draws the red band where `show` is true."""
+    path = write_geotiff(tmp_path / "gradient.tif", gradient(3, 128, np.uint8))
+    source = open_source(path)
+    red, green, blue = source
+    return RasterLayer(source, render_tile=rx.rgb(rx.where(show, red, 0), green, blue))
+
+
+def test_an_int32_parameter_takes_an_int(tmp_path):
+    threshold = rx.param(100)
+    widget = integer_layer(tmp_path, threshold).parameter(threshold)
+
+    widget.value = -5
+    assert widget.value == -5
+
+
+@pytest.mark.parametrize("value", [2.5, 120.0, True])
+def test_an_integer_parameter_refuses_a_value_that_is_not_an_int(tmp_path, value):
+    threshold = rx.param(100)
+    widget = integer_layer(tmp_path, threshold).parameter(threshold)
+
+    with pytest.raises(TraitError, match="takes an int"):
+        widget.value = value
+
+
+@pytest.mark.parametrize(
+    ("dtype", "value"),
+    [("int32", 2**31), ("int32", -(2**31) - 1), ("uint32", -1), ("uint32", 2**32)],
+)
+def test_an_integer_parameter_refuses_an_int_that_does_not_fit(
+    tmp_path,
+    dtype,
+    value,
+):
+    threshold = rx.param(100, dtype=dtype)
+    widget = integer_layer(tmp_path, threshold).parameter(threshold)
+
+    with pytest.raises(TraitError, match=f"fits {dtype}"):
+        widget.value = value
+
+
+def test_a_bool_parameter_takes_a_bool(tmp_path):
+    show = rx.param(True)
+    widget = bool_layer(tmp_path, show).parameter(show)
+
+    widget.value = False
+    assert widget.value is False
+
+
+@pytest.mark.parametrize("value", [0, 1.0, "False"])
+def test_a_bool_parameter_refuses_a_value_that_is_not_a_bool(tmp_path, value):
+    show = rx.param(True)
+    widget = bool_layer(tmp_path, show).parameter(show)
+
+    with pytest.raises(TraitError, match="takes a bool"):
+        widget.value = value
 
 
 def test_a_layer_of_a_callback_has_no_parameter(tmp_path):

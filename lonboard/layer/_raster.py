@@ -465,8 +465,6 @@ class RasterLayer(BaseLayer, Generic[T]):
 
         Raises:
             TypeError: If `parameter` is not a parameter of raster-expr.
-            TraitError: If `parameter` is not a `float32` parameter. A parameter of
-                another data type has no widget yet.
             ValueError: If the expression of this layer does not use `parameter`, or
                 if this layer draws the images of a `render_tile` callback.
 

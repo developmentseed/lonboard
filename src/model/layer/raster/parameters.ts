@@ -14,8 +14,8 @@ export class ParameterModel extends BaseModel {
     return this.model.get("_slot");
   }
 
-  /** The value of the parameter: a number for a `float32` parameter. */
-  get value(): number {
+  /** The value of the parameter: a boolean for a `bool` parameter, and else a number. */
+  get value(): number | boolean {
     return this.model.get("value");
   }
 }

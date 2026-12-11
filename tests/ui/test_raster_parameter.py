@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 import pytest
 import raster_expr as rx
-from ipywidgets import FloatSlider, jsdlink
+from ipywidgets import Checkbox, FloatSlider, IntSlider, jsdlink
 from test_raster_expression import (
     DEVICE_LOST,
     EDGE_IMAGE_SIZE,
@@ -80,6 +80,16 @@ def threshold_layer(source: COGSource, threshold: rx.Parameter) -> RasterLayer:
     red, green, blue = source
     color = rx.rgb(rx.where(red > threshold, red, 0), green, blue)
     return RasterLayer(source, render_tile=color)
+
+
+def integer_threshold_layer(
+    source: COGSource,
+    threshold: rx.Parameter,
+) -> RasterLayer:
+    """Return a layer that draws the red band where it is above an integer `threshold`."""
+    red, green, blue = source
+    above = red.astype(threshold.dtype) > threshold
+    return RasterLayer(source, render_tile=rx.rgb(rx.where(above, red, 0), green, blue))
 
 
 def threshold_color(data: NDArray[np.uint8], threshold: float) -> NDArray[np.uint8]:
@@ -468,3 +478,65 @@ def test_a_slider_moved_in_the_page_moves_the_map(page_session, tmp_path):
     assert check_textures(page_session, layer, source, 120.0) == after["tiles"]
     # The slider adds its steps in floats, so its value can be 119.99999999999999.
     assert (slider.value, widget.value) == pytest.approx((120.0, 120.0))
+
+
+@pytest.mark.usefixtures("solara_test")
+def test_an_int_slider_moves_an_integer_parameter(page_session, tmp_path):
+    path = write_geotiff(tmp_path / "gradient.tif", gradient(3, 256, np.uint8))
+    source = open_source(path)
+    threshold = rx.param(100)
+    layer = integer_threshold_layer(source, threshold)
+    slider = IntSlider(value=100, min=0, max=255)
+    jsdlink((slider, "value"), (layer.parameter(threshold), "value"))
+    show(page_session, layer)
+    assert wait_for_tiles(page_session, layer) > 0
+    passes = counters(page_session, layer)["passes"]
+
+    slider.value = 180
+    after = wait_for_passes(page_session, layer, passes + 1)
+
+    assert check_textures(page_session, layer, source, 180) == after["tiles"]
+
+
+@pytest.mark.usefixtures("solara_test")
+def test_a_checkbox_moves_a_bool_parameter(page_session, tmp_path):
+    path = write_geotiff(tmp_path / "gradient.tif", gradient(3, 256, np.uint8))
+    source = open_source(path)
+    red, green, blue = source
+    show_red = rx.param(True)
+    color = rx.rgb(rx.where(show_red, red, 0), green, blue)
+    layer = RasterLayer(source, render_tile=color)
+    checkbox = Checkbox(value=True)
+    jsdlink((checkbox, "value"), (layer.parameter(show_red), "value"))
+    show(page_session, layer)
+    assert wait_for_tiles(page_session, layer) > 0
+    passes = counters(page_session, layer)["passes"]
+
+    checkbox.value = False
+    after = wait_for_passes(page_session, layer, passes + 1)
+
+    # No red band is above 255, so this is the color with no red.
+    assert check_textures(page_session, layer, source, 255) == after["tiles"]
+
+
+@pytest.mark.usefixtures("solara_test")
+def test_a_value_that_a_parameter_cannot_take_shows_its_error(page_session, tmp_path):
+    path = write_geotiff(tmp_path / "gradient.tif", gradient(3, 256, np.uint8))
+    source = open_source(path)
+    threshold = rx.param(100)
+    layer = integer_threshold_layer(source, threshold)
+    widget = layer.parameter(threshold)
+    slider = FloatSlider(value=100.0, min=0.0, max=255.0)
+    jsdlink((slider, "value"), (widget, "value"))
+    show(page_session, layer)
+    assert wait_for_tiles(page_session, layer) > 0
+    before = counters(page_session, layer)
+
+    slider.value = 150.5
+    shown = wait_for_error(page_session, layer, "RangeError")
+
+    assert "RangeError" in shown
+    assert counters(page_session, layer)["passes"] == before["passes"]
+    assert check_textures(page_session, layer, source, 100) == before["tiles"]
+    # The widget in Python refuses the value, and keeps the one before it.
+    assert widget.value == 100
