@@ -8,13 +8,13 @@ tile-source abstraction, so no `TileSource` class is added.
 ## Goal
 
 ```python
-layer = RasterLayer.from_xarray(da, render_tile=...)
+layer = RasterLayer.from_xarray(da, render=...)
 ```
 
 A 2-D (or band, y, x) `xarray.DataArray` on a regular grid, or a `DataTree`
 holding a GeoZarr multiscale pyramid, shows up on the map the way
 `from_geotiff` does today: the browser asks for a tile, Python reads that
-window, `render_tile` encodes it, the browser draws it. Static encoded tiles
+window, `render` encodes it, the browser draws it. Static encoded tiles
 are the complete first result. `xarray` stays an optional dependency.
 
 Non-goals: GPU styling of data pixels, animation over extra dimensions,
@@ -113,16 +113,17 @@ of the levels, and `TileMatrixSetAdaptor(tms)`, one level per tile matrix,
 the only place morecantile is imported. The `_tile_matrix_set` trait is
 removed: every TMS feature deck.gl-raster's adaptor read is an affine
 level, and the one it cannot express, `variableMatrixWidths`, the adaptor
-did not support either. `RasterLayer.__init__` takes
+did not support either. `RasterLayer._from_tiles` takes
 `_tileset: RasterTileset | None` and reads `_crs` from it; `None` means
 standard Web Mercator XYZ tiles, the PMTiles case, which passes `_crs`
-directly. `from_geotiff` builds an `AffineTileset` from the overviews and
-the `geotiff` extra drops morecantile; the TiTiler example passes a
-`TileMatrixSetAdaptor`. The browser sorts the levels by resolution and maps
+directly. A `RasterSource` keeps its grid as `_tileset`, and the layer reads
+`_crs` from it too. `from_geotiff` and `COGSource` build an `AffineTileset`
+from the overviews, and the `geotiff` extra drops morecantile; the TiTiler
+example passes a `TileMatrixSetAdaptor`. The browser sorts the levels by resolution and maps
 each tile's `z` back to the index into `levels`, which is what
 `fetch_tile` receives.
 
-Browser, `src/model/layer/raster.ts`: `render()` builds a memoized
+Browser, `src/model/layer/raster/index.ts`: `render()` builds a memoized
 `new AffineTileset({levels: levels.map(l => new AffineTilesetLevel(l)),
 ...projection fns})` when `_tileset` is set, else the Web Mercator
 fallback. `TileMatrixSetAdaptor` and the `@developmentseed/morecantile`
@@ -141,7 +142,7 @@ def from_xarray(
     data: xr.DataArray | xr.DataTree,
     /,
     *,
-    render_tile: RenderTile[xr.DataArray],
+    render: RenderTile[xr.DataArray],
     variable: str | None = None,
     crs: CRS | str | int | None = None,
     transform: Affine | None = None,
@@ -164,7 +165,7 @@ as the other constructors. A new extra
 
 **Spatial dims.** The last two dims are `(y, x)`, the numpy and rasterio
 convention. The array must have two or three dims; a leading dim (bands) is
-passed through to `render_tile` untouched. Four or more dims raise
+passed through to `render` untouched. Four or more dims raise
 `ValueError("... select down to (y, x) or (band, y, x) with .isel()/.sel()")`.
 No `x_dim`/`y_dim` kwargs; `transpose` is the escape hatch.
 
@@ -271,7 +272,7 @@ reprojected to WGS84 with pyproj, as `from_geotiff` does.
 **Missing values.** Edge tiles are partial, same as today. Values are
 whatever xarray decoded: NaN for masked floats, or raw integers with
 `_FillValue` in `attrs` when `mask_and_scale=False`. The user's
-`render_tile` owns transparency; the docs show the NaN-to-alpha pattern.
+`render` callback owns transparency; the docs show the NaN-to-alpha pattern.
 
 Tests (`tests/test_raster_xarray.py`, `importorskip("xarray")`): transform
 from descending and ascending coordinates, irregular coordinate error, each
@@ -331,8 +332,8 @@ coordinates, a CF `spatial_ref` coordinate, and its own chunking (362 by
 a few chunks). It exercises every rule in steps 2 and 3 without a CF
 finder: `proj:code` at the root, transform from coordinates, tiles from
 chunks, `variable=` because each group has four. The notebook opens it,
-picks `hillshade` or `DEM`, and shows it with a colormap `render_tile`
-that makes NaN transparent.
+picks `hillshade` or `DEM`, and shows it with a colormap `render`
+callback that makes NaN transparent.
 
 Two other public stores were checked and are not usable as-is. The
 geozarr-examples Sentinel-2 store at
@@ -351,7 +352,7 @@ existing `RasterLayer` API page through mkdocstrings.
 **CF CRS finder.** The `grid_mapping` function described above, added to
 the finder list, with tests on rioxarray-written and xarray-written data.
 
-**Default renderer.** `render_tile` becomes optional for 2-D arrays:
+**Default renderer.** `render` becomes optional for 2-D arrays:
 `vmin`/`vmax` (default: min and max of the coarsest level, which is already
 loaded cheaply), `cmap` (palettable or matplotlib, through the existing
 `apply_continuous_cmap`; grayscale when `None`), NaN and `_FillValue` to

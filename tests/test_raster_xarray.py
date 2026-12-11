@@ -281,7 +281,7 @@ def _global_da():
 
 
 def _global_layer(**kwargs: object):
-    return RasterLayer.from_xarray(_global_da(), render_tile=_no_render, **kwargs)
+    return RasterLayer.from_xarray(_global_da(), render=_no_render, **kwargs)
 
 
 def test_from_xarray_state():
@@ -315,7 +315,7 @@ def test_from_xarray_fetch_tile_whole_array_in_one_tile():
 def test_from_xarray_fetch_tile_windows():
     layer = RasterLayer.from_xarray(
         _global_da(),
-        render_tile=_no_render,
+        render=_no_render,
         tile_size=128,
     )
     assert layer._tileset.levels[0].tile_width == 128
@@ -332,7 +332,7 @@ def test_from_xarray_keeps_band_dim():
     )
     layer = RasterLayer.from_xarray(
         da,
-        render_tile=_no_render,
+        render=_no_render,
         crs="EPSG:3857",
         tile_size=4,
     )
@@ -345,7 +345,7 @@ def test_from_xarray_explicit_transform_and_crs():
     transform = Affine(10, 0, 300000, 0, -10, 4100040)
     layer = RasterLayer.from_xarray(
         da,
-        render_tile=_no_render,
+        render=_no_render,
         crs="EPSG:32612",
         transform=transform,
     )
@@ -354,13 +354,13 @@ def test_from_xarray_explicit_transform_and_crs():
 
 def test_from_xarray_rolls_longitude():
     da = _da(np.array([0.5, -0.5]), np.arange(0.5, 360.0, 1.0))
-    layer = RasterLayer.from_xarray(da, render_tile=_no_render)
+    layer = RasterLayer.from_xarray(da, render=_no_render)
     assert layer._tileset.levels[0].transform.c == -180.0
 
 
 def test_from_xarray_requires_xarray_dataarray():
     with pytest.raises(TypeError, match="DataArray"):
-        RasterLayer.from_xarray(np.zeros((2, 2)), render_tile=_no_render)
+        RasterLayer.from_xarray(np.zeros((2, 2)), render=_no_render)
 
 
 def test_roll_longitude_ignores_dim_without_coordinate():
@@ -372,7 +372,7 @@ def test_from_xarray_transform_disables_roll():
     da = xr.DataArray(np.arange(800).reshape(2, 400), dims=("y", "x"))
     layer = RasterLayer.from_xarray(
         da,
-        render_tile=_no_render,
+        render=_no_render,
         crs="EPSG:4326",
         transform=Affine(0.9, 0.0, -180.0, 0.0, -1.0, 1.0),
     )
@@ -406,4 +406,4 @@ def test_from_xarray_rejects_lon_lat_order():
         dims=("lat", "lon"),
     ).transpose("lon", "lat")
     with pytest.raises(ValueError, match="transpose"):
-        RasterLayer.from_xarray(da, render_tile=_no_render, crs="EPSG:4326")
+        RasterLayer.from_xarray(da, render=_no_render, crs="EPSG:4326")

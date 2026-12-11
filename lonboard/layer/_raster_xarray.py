@@ -315,7 +315,7 @@ def make_fetch_tile(
 def build_from_xarray(  # noqa: PLR0913
     data: Any,
     *,
-    render_tile: RenderTile[xr.DataArray],
+    render: RenderTile[xr.DataArray],
     variable: str | None = None,  # noqa: ARG001
     crs: Any = None,
     transform: Affine | None = None,
@@ -367,10 +367,10 @@ def build_from_xarray(  # noqa: PLR0913
     )
 
     loader = WindowLoader(use_async=da.chunks is None)
-    return RasterLayer(
+    return RasterLayer._from_tiles(  # noqa: SLF001
         _tileset=AffineTileset([level], crs),
         _fetch_tile=make_fetch_tile([da], [level], y_dim, x_dim, loader),
-        _render_tile=render_tile,
+        _render_tile=render,
         _bounds=bounds,
         _center=center,
         **kwargs,
