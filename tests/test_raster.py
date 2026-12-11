@@ -78,7 +78,7 @@ def _level() -> AffineLevel:
 
 
 def test_tileset_state():
-    layer = RasterLayer(
+    layer = RasterLayer._from_tiles(
         _tileset=AffineTileset([_level()], CRS.from_epsg(4326)),
         _fetch_tile=_no_tile,
         _render_tile=_no_render,
@@ -92,13 +92,17 @@ def test_tileset_state():
 
 def test_layer_requires_tileset_or_crs():
     with pytest.raises(ValueError, match="_crs"):
-        RasterLayer(_tileset=None, _fetch_tile=_no_tile, _render_tile=_no_render)
+        RasterLayer._from_tiles(
+            _tileset=None,
+            _fetch_tile=_no_tile,
+            _render_tile=_no_render,
+        )
 
 
 @pytest.mark.parametrize("bad", [[_level()], {"levels": [_level()]}])
 def test_tileset_trait_rejects_non_tilesets(bad):
     with pytest.raises(TraitError):
-        RasterLayer(
+        RasterLayer._from_tiles(
             _tileset=bad,
             _crs="EPSG:4326",
             _fetch_tile=_no_tile,
@@ -202,7 +206,7 @@ class FakeGeoTIFF(FakeOverview):
 
 
 def test_from_geotiff_levels_are_coarsest_first():
-    layer = RasterLayer.from_geotiff(FakeGeoTIFF(), render_tile=_no_render)  # type: ignore[arg-type]
+    layer = RasterLayer.from_geotiff(FakeGeoTIFF(), render=_no_render)  # type: ignore[arg-type]
     levels = layer._tileset.levels
     assert [lvl.transform.a for lvl in levels] == [40.0, 20.0, 10.0]
     assert [lvl.width for lvl in levels] == [256, 512, 1024]

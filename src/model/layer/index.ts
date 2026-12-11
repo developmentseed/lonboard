@@ -15,7 +15,7 @@ import {
   S2Model,
   SolidPolygonModel,
 } from "./polygon.js";
-import { RasterModel } from "./raster.js";
+import { RasterModel } from "./raster/index.js";
 import { ScatterplotModel } from "./scatterplot.js";
 import { SurfaceModel } from "./surface.js";
 import { TextModel } from "./text.js";

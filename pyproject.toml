@@ -46,6 +46,7 @@ cli = ["click>=8.1.7", "pyogrio>=0.8", "shapely>=2"]
 geopandas = ["geopandas>=0.13", "pandas>=2", "pyarrow>=16", "shapely>=2"]
 movingpandas = ["movingpandas>=0.17"]
 geotiff = ["async-geotiff>=0.4.0; python_version >= '3.11'"]
+raster = ["raster-expr>=0.1.0a3"]
 xarray = ["xarray>=2025.1", "affine>=2.4"]
 
 
@@ -100,6 +101,7 @@ dev = [
     "pyogrio>=0.9.0",
     "pytest>=8.3.4",
     "pytest-ipywidgets>=1.54.0",
+    "raster-expr>=0.1.0a3",
     "rasterio>=1.4.3",
     "ruff>=0.16.0",
     "sidecar>=0.7.0",
@@ -195,6 +197,9 @@ ignore = [
     "S113",   # Probable use of `requests` call without timeout
     "T201",   # `print` found
     "UP",
+]
+"examples/raster-titiler.ipynb" = [
+    "SLF001", # The example makes its layer with the private `RasterLayer._from_tiles`
 ]
 "jupyterlite/*" = [
     "S108", # /tmp is deliberate: the working directory, /drive, syncs into the visitor's browser storage
