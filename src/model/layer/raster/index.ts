@@ -22,7 +22,7 @@ import type { WidgetModel } from "@jupyter-widgets/base";
 import memoizeOne from "memoize-one";
 import proj4 from "proj4";
 import type { Converter, PROJJSONDefinition } from "proj4/dist/lib/core.js";
-import { gpuDevice } from "../../../gpu/device.js";
+import { gpuDevice, WebGpuUnavailableError } from "../../../gpu/device.js";
 import type { TileRecord } from "../../../gpu/raster/tile-runner.js";
 import { TileRunner } from "../../../gpu/raster/tile-runner.js";
 import { omitUndefined } from "../../../util.js";
@@ -31,8 +31,9 @@ import { BaseLayerModel } from "../base.js";
 import type { ArraysReply } from "./arrays.js";
 import { decodeTileArrays } from "./arrays.js";
 
-// This must be kept in sync with lonboard/layer/_raster.py
+// These must be kept in sync with lonboard/layer/_raster.py
 const MSG_KIND = "raster-get-tile-data";
+const MSG_KIND_ERROR = "raster-error";
 
 /** The bytes of the textures of the tiles that a layer that draws an expression keeps. */
 const MAX_CACHE_BYTES = 256 * 1024 * 1024;
@@ -83,6 +84,12 @@ export class RasterModel extends BaseLayerModel {
 
   /** The runner of `shader` on the tiles, once it is made. */
   protected tileRunner: TileRunner | null = null;
+
+  /** The text of each error that the page sent to Python, which it sends once. */
+  protected reportedErrors = new Set<string>();
+
+  /** Whether the WebGPU device of the runner is lost. The layer then loads no tile. */
+  protected deviceLost = false;
 
   constructor(model: WidgetModel, updateStateCallback: () => void) {
     super(model, updateStateCallback);
@@ -207,32 +214,51 @@ export class RasterModel extends BaseLayerModel {
     tile: TileLoadProps,
     options: GetTileDataOptions,
   ): Promise<TileRecord | null> => {
-    const runner = await this.loadTileRunner();
+    // The page sent the error of a runner that it could not make to Python
+    // one time, and it draws no tile.
+    const runner = await this.loadTileRunner().catch(() => null);
+    if (runner === null || this.deviceLost) {
+      return null;
+    }
+
     const { device, signal } = options;
     const { x, y, z } = tile.index;
 
-    const [message, buffers] = await invoke<ExpressionTileResponse>(
-      this.model,
-      {
-        tile: {
-          index: { x, y, z },
+    try {
+      const [message, buffers] = await invoke<ExpressionTileResponse>(
+        this.model,
+        {
+          tile: {
+            index: { x, y, z },
+          },
         },
-      },
-      MSG_KIND,
-      { signal, timeout: 10000 },
-    );
+        MSG_KIND,
+        { signal, timeout: 10000 },
+      );
 
-    if ("error" in message) {
-      console.error("Error fetching tile data:", message.error);
+      if ("error" in message) {
+        console.error("Error fetching tile data:", message.error);
+        return null;
+      }
+
+      if (message.type === "empty") {
+        return null;
+      }
+
+      const arrays = decodeTileArrays(message, buffers);
+      return await runner.loadTile(arrays, {
+        device,
+        index: { x, y, z },
+        signal,
+      });
+    } catch (error) {
+      // A tile that leaves the view aborts, which is not an error. A lost
+      // device has a text of its own.
+      if (!signal?.aborted && !this.deviceLost) {
+        this.reportError(error);
+      }
       return null;
     }
-
-    if (message.type === "empty") {
-      return null;
-    }
-
-    const arrays = decodeTileArrays(message, buffers);
-    return runner.loadTile(arrays, { device, index: { x, y, z }, signal });
   };
 
   /** Return the runner of the shader on the tiles, and make it at the first call. */
@@ -242,8 +268,37 @@ export class RasterModel extends BaseLayerModel {
       throw new Error("This layer draws no expression");
     }
 
-    this.loadingTileRunner ??= this.makeTileRunner(shader);
+    if (this.loadingTileRunner === null) {
+      this.loadingTileRunner = this.makeTileRunner(shader);
+      this.loadingTileRunner.catch((error: unknown) => this.reportError(error));
+    }
     return this.loadingTileRunner;
+  }
+
+  /**
+   * Send the text of an error to Python, which shows it under the map. Each
+   * text goes one time, and not one time for each tile.
+   */
+  protected reportError(error: unknown): void {
+    // The text of a missing WebGPU names its cause, and the name of its class
+    // says nothing more.
+    let message =
+      error instanceof WebGpuUnavailableError ? error.message : String(error);
+
+    // A shader of raster-expr that WebGPU refuses is a bug of raster-expr, so
+    // the text says where to report it. The runtime gives this error no class
+    // of its own, so its first words tell it from each other error.
+    if (message.includes("WebGPU rejected the compute shader")) {
+      message +=
+        "\n\nA shader of raster-expr must not get this error. Report it, with the text above, at https://github.com/developmentseed/raster-expr/issues/new";
+    }
+
+    if (this.reportedErrors.has(message)) {
+      return;
+    }
+
+    this.reportedErrors.add(message);
+    this.model.send({ kind: MSG_KIND_ERROR, message });
   }
 
   /** Make the runner of a shader, on the WebGPU device of the page. */
@@ -254,7 +309,22 @@ export class RasterModel extends BaseLayerModel {
     const runner = new TileRunner(device, { pipeline, values });
     this.tileRunner = runner;
     tileRunnersForTests().set(this.model.model_id, runner);
+    void device.lost.then(() => this.loseDevice());
     return runner;
+  }
+
+  /**
+   * Load no new tile after the WebGPU device is lost, and say so under the map.
+   * The tiles on the map stay, because their textures are on the device of
+   * deck.gl. A new view of the map makes a new runner on a new device.
+   */
+  private loseDevice(): void {
+    this.deviceLost = true;
+    this.reportError(
+      new WebGpuUnavailableError(
+        "The browser lost the WebGPU device, and this layer draws no new tile until you show the map again.",
+      ),
+    );
   }
 
   /**

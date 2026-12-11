@@ -1,6 +1,9 @@
 /// <reference types="@webgpu/types" />
 
-/** An error for a page that has no WebGPU device. Its message names the cause. */
+/**
+ * An error for a page that has no WebGPU device, or that lost it. Its message
+ * names the cause.
+ */
 export class WebGpuUnavailableError extends Error {
   constructor(message: string) {
     super(message);
@@ -21,11 +24,18 @@ let device: Promise<GPUDevice> | null = null;
 /**
  * Return the WebGPU device that the raster layers of one map share.
  *
- * The first call requests the device. The promise rejects with a
- * {@link WebGpuUnavailableError} for a page with no WebGPU device.
+ * The first call requests the device, and so does the first call after the
+ * device is lost. The promise rejects with a {@link WebGpuUnavailableError}
+ * for a page with no WebGPU device.
  */
 export function gpuDevice(): Promise<GPUDevice> {
-  device ??= requestDevice();
+  device ??= requestDevice().then((requested) => {
+    // A lost device runs nothing more, so the next call requests a new one.
+    void requested.lost.then(() => {
+      device = null;
+    });
+    return requested;
+  });
   return device;
 }
 
