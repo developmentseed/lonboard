@@ -58,7 +58,7 @@ class GeoTIFFSource(RasterSource["Tile"]):
     geotiff = await GeoTIFF.open("m_3810401_ne_13_030_20231010_20240104.tif", store=store)
 
     naip = GeoTIFFSource(geotiff)
-    red, green, blue, nir = naip.input()
+    red, green, blue, nir = naip
     layer = RasterLayer(naip, render_tile=rx.rgb(nir, red, green))
     m = Map(layer)
     ```
@@ -127,9 +127,9 @@ class GeoTIFFSource(RasterSource["Tile"]):
     def input(self) -> Expr:
         """Return the input of an expression that reads the tiles of this GeoTIFF.
 
-        Index or unpack the input to get its bands: `red, green, blue, nir =
-        source.input()` for a file of four bands, or `source.input()[3]` for its
-        fourth band.
+        The input is the whole array, with each band of the file. To get one band,
+        index or unpack the source: `source[3]` is the fourth band, and `red, green,
+        blue, nir = source` gives the bands of a file of four.
 
         Returns:
             The input, as an expression of [raster-expr](https://pypi.org/project/raster-expr/).

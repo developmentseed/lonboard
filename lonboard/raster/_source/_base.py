@@ -2,9 +2,11 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, Generic, Literal, TypeVar
+from typing import TYPE_CHECKING, Any, Generic, Literal, SupportsIndex, TypeVar
 
 if TYPE_CHECKING:
+    from collections.abc import Iterator
+
     from morecantile import TileMatrixSet
     from numpy.typing import NDArray
     from pyproj import CRS
@@ -59,6 +61,10 @@ class RasterSource(ABC, Generic[T]):
     [GeoTIFFSource][lonboard.raster.GeoTIFFSource]. Give a source and an expression
     of its input to [RasterLayer][lonboard.RasterLayer].
 
+    Index or unpack a source to get the parts of its input, such as the bands of a
+    GeoTIFF: `red, green, blue, nir = source`, or `source[3]`. `source.input()` is
+    the whole array.
+
     !!! warning
         Expressions are experimental. This API can change in a later version.
     """
@@ -78,6 +84,25 @@ class RasterSource(ABC, Generic[T]):
     @abstractmethod
     def input(self) -> Expr:
         """Return the input of an expression that reads the tiles of this source."""
+
+    def __getitem__(
+        self,
+        index: SupportsIndex | tuple[SupportsIndex, ...],
+        /,
+    ) -> Expr:
+        """Return a part of the input of this source, such as one band.
+
+        `source[3]` is `source.input()[3]`.
+        """
+        return self.input()[index]
+
+    def __iter__(self) -> Iterator[Expr]:
+        """Iterate over the parts of the input of this source, such as its bands."""
+        return iter(self.input())
+
+    def __len__(self) -> int:
+        """Return the count of the parts of the input of this source."""
+        return len(self.input())
 
     @abstractmethod
     async def _fetch_tile(self, x: int, y: int, z: int) -> T:

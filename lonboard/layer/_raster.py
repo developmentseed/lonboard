@@ -279,7 +279,7 @@ class RasterLayer(BaseLayer, Generic[T]):
 
         geotiff = await GeoTIFF.open(path, store=store)
         naip = GeoTIFFSource(geotiff)
-        red, green, blue, nir = naip.input()
+        red, green, blue, nir = naip
         layer = RasterLayer(naip, render_tile=rx.rgb(nir, red, green))
         m = Map(layer)
         ```
@@ -289,8 +289,8 @@ class RasterLayer(BaseLayer, Generic[T]):
                 [GeoTIFFSource][lonboard.raster.GeoTIFFSource].
 
         Keyword Args:
-            render_tile: The color of each pixel: an expression of `source.input()`
-                that ends in `rx.rgb` or `rx.rgba` of
+            render_tile: The color of each pixel: an expression of the bands of
+                `source` that ends in `rx.rgb` or `rx.rgba` of
                 [raster-expr](https://pypi.org/project/raster-expr/).
             kwargs: Other attributes of the layer, such as `opacity`.
 
