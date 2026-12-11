@@ -91,7 +91,7 @@ class FetchTile(Protocol[Tile_co]):
 
 
 class RenderTile(Protocol[Tile_contra]):
-    """Protocol for the user-defined `render` callback of `from_geotiff`."""
+    """Protocol for the user-defined `render` callback of `from_geotiff` and `from_xarray`."""
 
     def __call__(self, tile: Tile_contra) -> EncodedImage | None:
         """Render a tile.
@@ -315,8 +315,8 @@ class RasterLayer(BaseLayer, Generic[T]):
     _source: RasterSource[T] | None
     """The source of the layer, which `render` parses a color with.
 
-    `None` for a layer of `from_geotiff` or `from_pmtiles`, which draws the images of
-    a callback.
+    `None` for a layer of `from_geotiff`, `from_pmtiles` or `from_xarray`, which draws
+    the images of a callback.
     """
 
     _drawing: Expression | Callback
@@ -416,7 +416,8 @@ class RasterLayer(BaseLayer, Generic[T]):
     ) -> RasterLayer[T]:
         """Make a layer that draws the images of a `render` callback.
 
-        `from_geotiff` and `from_pmtiles` make their layer with this function.
+        `from_geotiff`, `from_pmtiles` and `from_xarray` make their layer with this
+        function.
         """
         # A value that is not a tileset is left for the trait to reject.
         if isinstance(_tileset, RasterTileset):
@@ -816,8 +817,9 @@ class RasterLayer(BaseLayer, Generic[T]):
     new shader on the tiles that it has, with no new request to Python. Each tile
     keeps its old colors until its new colors are ready.
 
-    For a layer of [from_geotiff][lonboard.RasterLayer.from_geotiff] or
-    [from_pmtiles][lonboard.RasterLayer.from_pmtiles], this is the callback that
+    For a layer of [from_geotiff][lonboard.RasterLayer.from_geotiff],
+    [from_pmtiles][lonboard.RasterLayer.from_pmtiles] or
+    [from_xarray][lonboard.RasterLayer.from_xarray], this is the callback that
     renders each tile. Set a new callback, and the browser asks Python for each tile
     in view again, with the new callback.
 
