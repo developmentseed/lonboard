@@ -33,7 +33,8 @@ import { initializeChildModels } from "../../initialize.js";
 import { BaseLayerModel } from "../base.js";
 import type { ArraysReply } from "./arrays.js";
 import { decodeTileArrays } from "./arrays.js";
-import { ParameterModel } from "./parameters.js";
+import type { WidgetSlots } from "./parameters.js";
+import { ParameterModel, slotOfWidget } from "./parameters.js";
 
 // These must be kept in sync with lonboard/layer/_raster.py
 const MSG_KIND = "raster-get-tile-data";
@@ -58,6 +59,27 @@ type TileData = MinimalTileData & {
    */
   byteLength: number;
 };
+
+/**
+ * A value of `render` in the page, as one message of Python gave it: its
+ * shader, and the widget of each slot of the shader.
+ */
+interface RenderValue {
+  /** The count of the values that `render` took before this one. */
+  readonly version: number;
+  /** The JSON text of the shader. */
+  readonly shader: string;
+  /** The widget of each slot of the shader. */
+  readonly slots: WidgetSlots;
+}
+
+/** The runner of the tiles of a layer, and the value of `render` that it draws. */
+interface Drawing {
+  /** The runner, which keeps the arrays and the textures of each tile. */
+  readonly runner: TileRunner;
+  /** The value of `render` whose shader the runner runs. */
+  readonly render: RenderValue;
+}
 
 export class RasterModel extends BaseLayerModel {
   static layerType = "raster";
@@ -86,11 +108,18 @@ export class RasterModel extends BaseLayerModel {
    */
   protected shader: string | null | undefined;
 
-  /** The runner of `shader` on the tiles, which the first tile starts to make. */
+  /**
+   * The count of the times that the layer dropped its tiles to load them
+   * again. The deck.gl layer has it in its id, so a new count makes a new
+   * deck.gl layer, which drops each tile and asks for the tiles in view again.
+   */
+  protected reloads = 0;
+
+  /** The runner of the shader on the tiles, which the first tile starts to make. */
   protected loadingTileRunner: Promise<TileRunner> | null = null;
 
-  /** The runner of `shader` on the tiles, once it is made. */
-  protected tileRunner: TileRunner | null = null;
+  /** The runner of the shader on the tiles once it is made, and the value of `render` that it draws. */
+  protected drawing: Drawing | null = null;
 
   /** The text of each error that the page sent to Python, which it sends once. */
   protected reportedErrors = new Set<string>();
@@ -107,6 +136,7 @@ export class RasterModel extends BaseLayerModel {
     this.initRegularAttribute("_tile_matrix_set", "tileMatrixSet");
     this.initCrs("_crs");
     this.initRegularAttribute("_shader", "shader");
+    this.initRenderVersion();
     this.initRegularAttribute("_tile_size", "tileSize");
     this.initRegularAttribute("zoom_offset", "zoomOffset");
     this.initRegularAttribute("max_zoom", "maxZoom");
@@ -147,6 +177,55 @@ export class RasterModel extends BaseLayerModel {
     this.callbacks.set(`change:${pythonName}`, callback);
   }
 
+  /**
+   * Follow `_render_version`. A layer of an expression draws the new value of
+   * `render` on the tiles that it has. A layer of a callback loads its tiles
+   * again, because Python renders each tile.
+   */
+  initRenderVersion() {
+    const callback = () => {
+      // The errors of the old value do not hide those of the new one.
+      this.reportedErrors.clear();
+      const render = this.currentRender();
+      if (render === null) {
+        this.reloads += 1;
+        return;
+      }
+
+      void this.drawRender(render);
+    };
+
+    // Remove all existing change callbacks for this attribute
+    this.model.off("change:_render_version");
+
+    this.model.on("change:_render_version", callback);
+
+    this.callbacks.set("change:_render_version", callback);
+  }
+
+  /**
+   * Return the value of `render` that the model holds, or `null` for a layer
+   * that draws the images of a callback. Python sends the three parts in one
+   * message, so they agree.
+   */
+  private currentRender(): RenderValue | null {
+    const shader: string | null = this.model.get("_shader");
+    if (shader === null) {
+      return null;
+    }
+
+    return {
+      version: this.model.get("_render_version"),
+      shader,
+      slots: this.model.get("_parameters"),
+    };
+  }
+
+  /** Whether `render` is the newest value of `render` in the model. */
+  private isNewest(render: RenderValue): boolean {
+    return render.version === this.model.get("_render_version");
+  }
+
   accessConverters() {
     const converters = this.converters;
     if (!converters) {
@@ -165,7 +244,7 @@ export class RasterModel extends BaseLayerModel {
 
   layerProps(): TileLayerProps {
     return {
-      id: `${this.model.model_id}`,
+      id: `${this.model.model_id}-${this.reloads}`,
       data: null,
       ...omitUndefined({
         tileSize: this.tileSize,
@@ -267,8 +346,13 @@ export class RasterModel extends BaseLayerModel {
       });
     } catch (error) {
       // A tile that leaves the view aborts, which is not an error. A lost
-      // device has a text of its own.
-      if (!signal?.aborted && !this.deviceLost) {
+      // device has a text of its own. A runner that the layer dropped to load
+      // its tiles again draws nothing more, so its errors do not count.
+      if (
+        !signal?.aborted &&
+        !this.deviceLost &&
+        runner === this.drawing?.runner
+      ) {
         this.reportError(error);
       }
       return null;
@@ -277,16 +361,135 @@ export class RasterModel extends BaseLayerModel {
 
   /** Return the runner of the shader on the tiles, and make it at the first call. */
   protected loadTileRunner(): Promise<TileRunner> {
-    const { shader } = this;
-    if (!shader) {
+    const render = this.currentRender();
+    if (render === null) {
       throw new Error("This layer draws no expression");
     }
 
     if (this.loadingTileRunner === null) {
-      this.loadingTileRunner = this.makeTileRunner(shader);
-      this.loadingTileRunner.catch((error: unknown) => this.reportError(error));
+      const loading = this.makeTileRunner(render.shader).then((runner) => {
+        // The layer dropped this runner while the page made it.
+        if (this.loadingTileRunner !== loading) {
+          runner.destroy();
+          throw new Error("The layer draws another shader");
+        }
+
+        this.useTileRunner(runner, render);
+        return runner;
+      });
+      this.loadingTileRunner = loading;
+
+      // Python shows the error of the runner of the shader that the layer
+      // draws, and not the error of a runner that it dropped.
+      loading.catch((error: unknown) => {
+        if (this.loadingTileRunner === loading) {
+          this.reportError(error);
+        }
+      });
     }
     return this.loadingTileRunner;
+  }
+
+  /** Draw the tiles with a runner, which the page made for a value of `render`. */
+  private useTileRunner(runner: TileRunner, render: RenderValue): void {
+    this.drawing = { runner, render };
+    tileRunnersForTests().set(this.model.model_id, runner);
+
+    // A widget can hold a value that differs from the default of the shader.
+    for (const parameter of Object.values(this.parameters)) {
+      this.setParameter(parameter);
+    }
+  }
+
+  /**
+   * Draw a new value of `render` on the tiles that the layer keeps: run its
+   * shader on the arrays that are on the GPU, with no request to Python. A
+   * newer value that comes meanwhile draws in its place.
+   */
+  private async drawRender(render: RenderValue): Promise<void> {
+    // With no runner yet, the first tile makes one of the newest shader.
+    const loading = this.loadingTileRunner;
+    if (loading === null) {
+      return;
+    }
+
+    const runner = await loading.catch(() => null);
+    if (!this.isNewest(render) || this.deviceLost) {
+      return;
+    }
+
+    // The page could not make a runner of the old shader, so the layer has no
+    // tile: the tiles load again, with a runner of the new shader.
+    if (runner === null) {
+      this.reloadTiles();
+      return;
+    }
+
+    let pipeline: Pipeline;
+    try {
+      pipeline = await this.makePipeline(await gpuDevice(), render.shader);
+    } catch (error) {
+      // The tiles keep the colors of the old value.
+      if (this.isNewest(render)) {
+        this.reportError(error);
+      }
+      return;
+    }
+
+    // A newer value came, or the layer left the map, while the page made the
+    // pipeline.
+    if (!this.isNewest(render) || runner !== this.drawing?.runner) {
+      return;
+    }
+
+    // The arrays on the GPU do not fit a shader that reads other arrays.
+    if (!runner.canRun(pipeline)) {
+      this.reloadTiles();
+      return;
+    }
+
+    const errors = runner.setProgram(pipeline, this.widgetValues(render.slots));
+    this.drawing = { runner, render };
+    for (const error of errors) {
+      this.reportError(error);
+    }
+  }
+
+  /** Return the value of each widget that has a slot in `slots`, by its slot. */
+  private widgetValues(slots: WidgetSlots): Map<number, number | boolean> {
+    const values = new Map<number, number | boolean>();
+    for (const parameter of Object.values(this.parameters)) {
+      const slot = slotOfWidget(slots, parameter.reference);
+      if (slot !== undefined) {
+        values.set(slot, parameter.value);
+      }
+    }
+    return values;
+  }
+
+  /**
+   * Drop each tile and the runner, so that the tiles in view load again with a
+   * runner of the newest shader.
+   */
+  private reloadTiles(): void {
+    this.dropTileRunner();
+    this.reloads += 1;
+    this.updateStateCallback();
+  }
+
+  /**
+   * Drop the runner, which frees what it holds on the GPU. The next tile makes
+   * a runner of the newest shader.
+   */
+  private dropTileRunner(): void {
+    const loading = this.loadingTileRunner;
+    this.loadingTileRunner = null;
+    this.drawing = null;
+    tileRunnersForTests().delete(this.model.model_id);
+    void loading?.then(
+      (runner) => runner.destroy(),
+      () => undefined,
+    );
   }
 
   /**
@@ -359,14 +562,7 @@ export class RasterModel extends BaseLayerModel {
         }
       },
     });
-    this.tileRunner = runner;
-    tileRunnersForTests().set(this.model.model_id, runner);
     void device.lost.then(() => this.loseDevice());
-
-    // A widget can hold a value that differs from the default of the shader.
-    for (const parameter of Object.values(this.parameters)) {
-      this.setParameter(parameter);
-    }
     return runner;
   }
 
@@ -378,9 +574,18 @@ export class RasterModel extends BaseLayerModel {
   /** Load the widget of each parameter, and follow the changes of the list. */
   async initParameters() {
     const initParametersCallback = async () => {
+      const slots: WidgetSlots = this.model.get("_parameters");
+
+      // A new widget of the value of `render` that the runner draws gets its
+      // slot. The slots of a newer value come with its shader.
+      const { drawing } = this;
+      if (drawing !== null && this.isNewest(drawing.render)) {
+        this.drawing = { ...drawing, render: { ...drawing.render, slots } };
+      }
+
       this.parameters = await initializeChildModels<ParameterModel>(
         this.model.widget_manager,
-        this.model.get("_parameters"),
+        Object.values(slots),
         this.parameters,
         async (childModel: WidgetModel) => {
           const parameter = new ParameterModel(childModel, () =>
@@ -403,16 +608,23 @@ export class RasterModel extends BaseLayerModel {
 
   /**
    * Give the value of a parameter to the runner, which runs the shader again on
-   * each tile. A runner that is not made yet takes the values when it is made.
+   * each tile. The slot is that of the shader that the runner runs now. A
+   * runner that is not made yet takes the values when it is made, and the
+   * shader does not use the parameter of a widget with no slot.
    */
   private setParameter(parameter: ParameterModel): void {
-    const runner = this.tileRunner;
-    if (runner === null) {
+    const { drawing } = this;
+    if (drawing === null) {
+      return;
+    }
+
+    const slot = slotOfWidget(drawing.render.slots, parameter.reference);
+    if (slot === undefined) {
       return;
     }
 
     try {
-      runner.setParameter(parameter.slot, parameter.value);
+      drawing.runner.setParameter(slot, parameter.value);
     } catch (error) {
       // The runtime refuses a value that the parameter cannot take.
       this.reportError(error);
@@ -471,8 +683,8 @@ export class RasterModel extends BaseLayerModel {
       tilesetDescriptor,
       getTileData: this.getExpressionTileData,
       renderTile: (record) =>
-        record && this.tileRunner ? this.tileRunner.renderTile(record) : null,
-      onTileUnload: (tile) => this.tileRunner?.release(tile.content),
+        record && this.drawing ? this.drawing.runner.renderTile(record) : null,
+      onTileUnload: (tile) => this.drawing?.runner.release(tile.content),
     });
   }
 
@@ -534,6 +746,8 @@ export class RasterModel extends BaseLayerModel {
       parameter.finalize();
     }
 
+    // A new value of `render` that comes later finds no runner to draw with.
+    this.drawing = null;
     const id = this.model.model_id;
     void this.loadingTileRunner?.then(
       (runner) => {

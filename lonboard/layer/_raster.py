@@ -19,19 +19,20 @@ from typing import (
 import ipywidgets
 import numpy as np
 from pyproj.transformer import Transformer
-from traitlets.traitlets import Instance
+from traitlets.traitlets import Dict, Instance, Int, observe
 
 import lonboard.traits as t
 from lonboard._geoarrow.ops import Bbox, WeightedCentroid
 from lonboard._version import __version__
 from lonboard.layer._base import BaseLayer
 from lonboard.raster import EncodedImage, ParameterWidget, RasterSource
+from lonboard.raster._drawing import Callback, Expression
 from lonboard.raster._source import TileArrays, _require_raster_expr
-from lonboard.traits import ProjectionTrait, TileMatrixSetTrait
+from lonboard.traits import ProjectionTrait, RasterRenderTrait, TileMatrixSetTrait
 
 if TYPE_CHECKING:
     import sys
-    from collections.abc import Callable
+    from collections.abc import Iterable
 
     from async_geotiff import GeoTIFF, Overview, Tile
     from async_pmtiles import PMTilesReader
@@ -257,6 +258,32 @@ def _bytes_of(array: NDArray[Any]) -> NDArray[np.uint8]:
     return np.frombuffer(array, dtype=np.uint8)
 
 
+def _widgets_by_slot(
+    program: Program,
+    widgets: Iterable[ParameterWidget],
+) -> dict[int, ParameterWidget]:
+    """Return each widget whose parameter `program` uses, by its slot in `program`.
+
+    A widget of a parameter that `program` does not use is not in the result, so it
+    has no effect.
+    """
+    slots = {}
+    for widget in widgets:
+        slot = _slot_of(program, widget._parameter)
+        if slot is not None:
+            slots[slot] = widget
+
+    return slots
+
+
+def _slot_of(program: Program, parameter: Parameter) -> int | None:
+    """Return the slot of a parameter in a program, or `None` if it does not use it."""
+    try:
+        return program.slot_of(parameter)
+    except ValueError:
+        return None
+
+
 class RasterLayer(BaseLayer, Generic[T]):
     """The RasterLayer renders raster imagery.
 
@@ -274,12 +301,18 @@ class RasterLayer(BaseLayer, Generic[T]):
     _pending_tasks: dict[str, asyncio.Task[None]]
 
     _fetch_tile: FetchTile[T]
-    _render_tile: Callable[[T], EncodedImage | TileArrays | None]
     _bounds: Bbox | None
     _center: tuple[float, float] | None
 
-    _program: Program | None = None
-    """The program of the expression of the layer, or `None` for a callback."""
+    _source: RasterSource[T] | None
+    """The source of the layer, which `render` parses a color with.
+
+    `None` for a layer of `from_geotiff` or `from_pmtiles`, which draws the images of
+    a callback.
+    """
+
+    _drawing: Expression | Callback
+    """What the layer draws: the parse of `render`, which the trait makes."""
 
     def __init__(
         self,
@@ -324,15 +357,17 @@ class RasterLayer(BaseLayer, Generic[T]):
         Keyword Args:
             render: The color of each pixel: an expression of the bands of `source`
                 that ends in `rx.rgb` or `rx.rgba` of
-                [raster-expr](https://pypi.org/project/raster-expr/).
+                [raster-expr](https://pypi.org/project/raster-expr/). Set
+                [`render`][lonboard.RasterLayer.render] later to draw another
+                expression.
             kwargs: Other attributes of the layer, such as `opacity`.
 
         Raises:
             TypeError: If `source` is not a source, such as a `GeoTIFF` in place of a
-                `COGSource`. Also if `render` is not a color of `rx.rgb` or
-                `rx.rgba`.
-            ValueError: If `render` reads an array that `source` does not give, such
-                as the input of another source.
+                `COGSource`.
+            TraitError: If `render` is not a color of `rx.rgb` or `rx.rgba`, or if it
+                reads an array that `source` does not give, such as the input of
+                another source.
             ImportError: If raster-expr is not installed.
 
         """
@@ -342,30 +377,20 @@ class RasterLayer(BaseLayer, Generic[T]):
             )
 
         _require_raster_expr()
-        from raster_expr import Color
-        from raster_expr.client import Program
 
-        if not isinstance(render, Color):
-            raise TypeError(
-                f"render must be a color of rx.rgb or rx.rgba, not {type(render).__name__!r}",
-            )
-
-        # The error of an expression that does not fit its source comes at this line,
-        # before the browser gets the shader and before a tile loads.
-        program = Program(render)
-        source._check_program(program)
-        self._program = program
-
+        # The trait `render` parses the color with the source, so the error of an
+        # expression that does not fit its source comes at this line, before the
+        # browser gets the shader.
+        self._source = source
         self._init_tiles(
             fetch_tile=source._fetch_tile,
-            render_tile=source._tile_arrays,
             bounds=source._bounds,
             center=source._center,
         )
         super().__init__(
             _tile_matrix_set=source._tile_matrix_set,
             _crs=source._crs,
-            _shader=program.compile().to_json(),
+            render=render,
             **kwargs,
         )  # type: ignore
 
@@ -385,29 +410,15 @@ class RasterLayer(BaseLayer, Generic[T]):
 
         `from_geotiff` and `from_pmtiles` make their layer with this function.
         """
-
-        def render_tile_wrapper(tile: T) -> EncodedImage | None:
-            """Wrap render_tile to validate that it returns EncodedImage."""
-            output = _render_tile(tile)
-            if output is not None and not isinstance(output, EncodedImage):
-                raise TypeError(
-                    f"render must return an EncodedImage or None, not {type(output).__name__!r}",
-                )
-
-            return output
-
         # `__init__` takes a source. So this function makes the instance with
         # `__new__`, and then runs the `__init__` of the base class.
         layer = RasterLayer.__new__(RasterLayer)
-        layer._init_tiles(
-            fetch_tile=_fetch_tile,
-            render_tile=render_tile_wrapper,
-            bounds=_bounds,
-            center=_center,
-        )
+        layer._source = None
+        layer._init_tiles(fetch_tile=_fetch_tile, bounds=_bounds, center=_center)
         super(RasterLayer, layer).__init__(
             _tile_matrix_set=_tile_matrix_set,
             _crs=_crs,
+            render=_render_tile,
             **kwargs,
         )  # type: ignore
 
@@ -417,17 +428,47 @@ class RasterLayer(BaseLayer, Generic[T]):
         self,
         *,
         fetch_tile: FetchTile[T],
-        render_tile: Callable[[T], EncodedImage | TileArrays | None],
         bounds: Bbox | None,
         center: tuple[float, float] | None,
     ) -> None:
-        """Set how the layer answers a tile request of the browser."""
+        """Set how the layer fetches a tile that the browser asks for."""
         self._pending_tasks = {}
         self._fetch_tile = fetch_tile
-        self._render_tile = render_tile
         self.on_msg(handle_anywidget_dispatch)
         self._bounds = bounds
         self._center = center
+
+    def _render_tile(self, tile: T) -> EncodedImage | TileArrays | None:
+        """Return what the browser draws a tile with."""
+        match self._drawing:
+            # An expression: the arrays of the tile, which the browser runs it on.
+            case Expression(source=source):
+                return source._tile_arrays(tile)
+            # A callback: the image that it renders.
+            case Callback(render_tile=render_tile):
+                return render_tile(tile)
+
+    @observe("render")
+    def _send_drawing(self, _change: dict[str, Any]) -> None:
+        """Send the new drawing to the browser in one message.
+
+        For an expression, the browser runs the new shader on the tiles that it
+        has. For a callback, it asks for each tile in view again.
+        """
+        with self.hold_sync():
+            match self._drawing:
+                # An expression: its shader, and the slot of each widget in it.
+                case Expression(program=program, shader=shader):
+                    self._shader = shader.to_json()
+                    self._parameters = _widgets_by_slot(
+                        program,
+                        self._parameters.values(),
+                    )
+                # A callback: Python renders each new tile with it.
+                case Callback():
+                    pass
+
+            self._render_version += 1
 
     def parameter(self, parameter: Parameter, /) -> ParameterWidget:
         """Return the widget of a parameter of the expression of this layer.
@@ -440,6 +481,11 @@ class RasterLayer(BaseLayer, Generic[T]):
 
         One slider can move a parameter in two layers: link it to the widget of the
         parameter of each layer.
+
+        A new value of [`render`][lonboard.RasterLayer.render] keeps the widget of
+        each parameter that the new expression uses, with its value and its links.
+        The widget of a parameter that the new expression does not use has no effect
+        any more.
 
         !!! warning
             Expressions are experimental. This API can change in a later version.
@@ -474,23 +520,21 @@ class RasterLayer(BaseLayer, Generic[T]):
                 if this layer draws the images of a `render` callback.
 
         """
-        if self._program is None:
-            raise ValueError(
-                "This layer draws the images of a render callback, which has no parameter",
-            )
+        match self._drawing:
+            # A callback has no parameter.
+            case Callback():
+                raise ValueError(
+                    "This layer draws the images of a render callback, which has no parameter",
+                )
+            # An expression: the widget of the slot of the parameter in its program.
+            case Expression(program=program):
+                slot = program.slot_of(parameter)
+                widget = self._parameters.get(slot)
+                if widget is None:
+                    widget = ParameterWidget(parameter)
+                    self._parameters = {**self._parameters, slot: widget}
 
-        slot = self._program.slot_of(parameter)
-        for widget in self._parameters:
-            if widget._slot == slot:
                 return widget
-
-        widget = ParameterWidget(
-            slot=slot,
-            data_type=parameter.dtype,
-            value=parameter.default,
-        )
-        self._parameters = (*self._parameters, widget)
-        return widget
 
     @property
     def _bbox(self) -> Bbox:
@@ -633,7 +677,7 @@ class RasterLayer(BaseLayer, Generic[T]):
             kwargs: parameters passed on to `__init__`
 
         Raises:
-            TypeError: If `render` is not a callback, such as a color of
+            TraitError: If `render` is not a callback, such as a color of
                 raster-expr, which draws with `RasterLayer(COGSource(geotiff),
                 render=...)`.
 
@@ -641,12 +685,6 @@ class RasterLayer(BaseLayer, Generic[T]):
             A new RasterLayer instance.
 
         """
-        # A color of raster-expr is not a callback: it draws with a source.
-        if not callable(render):
-            raise TypeError(
-                "render of from_geotiff is a callback that renders a tile. To draw an expression, use RasterLayer(COGSource(geotiff), render=...)",
-            )
-
         from async_geotiff.tms import generate_tms
 
         tms = generate_tms(geotiff)
@@ -686,18 +724,76 @@ class RasterLayer(BaseLayer, Generic[T]):
 
     _crs: CRS = ProjectionTrait().tag(sync=True)  # type: ignore
 
+    render = RasterRenderTrait()
+    """What the layer draws.
+
+    For a layer of a source, this is a color of `rx.rgb` or `rx.rgba` of
+    [raster-expr](https://pypi.org/project/raster-expr/): an expression of the bands of
+    the source. Set a new color, and the map draws it at once. The browser runs the
+    new shader on the tiles that it has, with no new request to Python. Each tile
+    keeps its old colors until its new colors are ready.
+
+    For a layer of [from_geotiff][lonboard.RasterLayer.from_geotiff] or
+    [from_pmtiles][lonboard.RasterLayer.from_pmtiles], this is the callback that
+    renders each tile. Set a new callback, and the browser asks Python for each tile
+    in view again, with the new callback.
+
+    A value that the layer cannot draw raises a `TraitError` at the line of the
+    assignment, and the layer keeps the value that it had. Such a value is a color
+    that reads an array that the source does not give, or a color for a layer of a
+    callback. If the browser cannot run the shader of a new color, the text under
+    the map gives the error, and the map keeps the old colors. `render` is then the
+    new color.
+
+    !!! warning
+        Expressions are experimental. This API can change in a later version.
+
+    **Example:**
+
+    ```py
+    from IPython.display import display
+    from sidecar import Sidecar
+
+    red, green, blue, nir = naip
+    layer = RasterLayer(naip, render=rx.rgb(nir, red, green))
+    m = Map(layer)
+    with Sidecar(title="Map", anchor="split-right"):
+        display(m)
+    ```
+
+    In a later cell, the map draws the NDVI in gray:
+
+    ```py
+    nir_value, red_value = nir.astype("float32"), red.astype("float32")
+    ndvi = (nir_value - red_value) / (nir_value + red_value)
+    gray = ((ndvi + 1.0) * 127.5).astype("uint32")
+    layer.render = rx.rgb(gray, gray, gray)
+    ```
+    """
+
     _shader = t.Unicode(allow_none=True, default_value=None)
     """The JSON text of the shader that the browser runs on each tile.
 
-    `None` for a layer that draws the images of a `render` callback. The browser reads
-    it when it makes the layer, and does not follow a later change.
+    `None` for a layer that draws the images of a `render` callback. The observer of
+    `render` sets it.
     """
 
-    _parameters = t.VariableLengthTuple(Instance(ParameterWidget)).tag(
+    _parameters = Dict(key_trait=Int(), value_trait=Instance(ParameterWidget)).tag(
         sync=True,
         **ipywidgets.widget_serialization,
     )
-    """The widget of each parameter that `parameter` made, which the browser reads."""
+    """The widget of each parameter that `parameter` made, by the slot of the parameter.
+
+    The browser gives the value of each widget to its slot in the shader.
+    """
+
+    _render_version = t.Int(0)
+    """The count of the values that `render` took.
+
+    When it changes, the browser draws the new value of `render`. For an expression,
+    it runs the new shader on the tiles that it has. For a callback, it asks for each
+    tile in view again.
+    """
 
     _tile_size = t.Int(512)
     """The pixel dimension of the tiles, usually a power of 2.

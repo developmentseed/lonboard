@@ -107,6 +107,13 @@ def counters(page_session: Page, layer: RasterLayer) -> dict[str, Any]:
     return page_session.evaluate(COUNTERS, layer.model_id)
 
 
+def slot_of(layer: RasterLayer, threshold: rx.Parameter) -> int:
+    """Return the slot of the widget of a parameter in the shader of a layer."""
+    widget = layer.parameter(threshold)
+    [slot] = [slot for slot, other in layer._parameters.items() if other is widget]
+    return slot
+
+
 def wait_for_passes(
     page_session: Page,
     layer: RasterLayer,
@@ -262,7 +269,7 @@ def test_a_pass_draws_the_newest_value_and_skips_the_values_between(
     source = open_source(path)
     threshold = rx.param(100.0)
     layer = threshold_layer(source, threshold)
-    slot = layer.parameter(threshold)._slot
+    slot = slot_of(layer, threshold)
     show(page_session, layer)
     assert wait_for_tiles(page_session, layer) > 0
     before = counters(page_session, layer)
@@ -321,7 +328,7 @@ def test_the_value_that_a_parameter_has_runs_nothing(page_session, tmp_path):
     path = write_geotiff(tmp_path / "gradient.tif", gradient(3, 256, np.uint8))
     threshold = rx.param(100.0)
     layer = threshold_layer(open_source(path), threshold)
-    slot = layer.parameter(threshold)._slot
+    slot = slot_of(layer, threshold)
     show(page_session, layer)
     assert wait_for_tiles(page_session, layer) > 0
     before = counters(page_session, layer)
@@ -377,7 +384,7 @@ def test_a_tile_that_loads_during_a_change_gets_the_new_value(page_session, tmp_
     path = write_geotiff(tmp_path / "gradient.tif", gradient(3, 256, np.uint8))
     threshold = rx.param(100.0)
     layer = threshold_layer(open_source(path), threshold)
-    slot = layer.parameter(threshold)._slot
+    slot = slot_of(layer, threshold)
     show(page_session, layer)
     assert wait_for_tiles(page_session, layer) > 0
 
@@ -583,7 +590,7 @@ def test_one_slider_moves_a_parameter_of_two_layers(page_session, tmp_path):
     slider = FloatSlider(value=100.0, min=0.0, max=255.0)
     for layer in (first, second):
         jsdlink((slider, "value"), (layer.parameter(threshold), "value"))
-    assert first.parameter(threshold)._slot != second.parameter(threshold)._slot
+    assert slot_of(first, threshold) != slot_of(second, threshold)
     m = Map([first, second], view_state=VIEW_STATE)
     m.basemap = None
     setup_map_widget(page_session, m)

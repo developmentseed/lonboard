@@ -10,6 +10,7 @@ import raster_expr as rx
 from async_geotiff import GeoTIFF
 from obstore.store import LocalStore
 from raster_expr.client import Input, Program
+from traitlets import TraitError
 
 from lonboard import RasterLayer
 from lonboard.layer._raster import _handle_tile_request
@@ -248,7 +249,7 @@ def test_render_of_a_source_must_be_a_color(tmp_path):
     source = open_source(path)
     red, _, _ = source.to_expr()
 
-    with pytest.raises(TypeError, match=r"rx\.rgb"):
+    with pytest.raises(TraitError, match=r"rx\.rgb"):
         RasterLayer(source, render=red.astype("float32"))
 
 
@@ -266,7 +267,7 @@ def test_from_geotiff_refuses_a_color(tmp_path):
     geotiff = open_geotiff(path)
     color = true_color(COGSource(geotiff))
 
-    with pytest.raises(TypeError, match=r"RasterLayer\(COGSource\(geotiff\)"):
+    with pytest.raises(TraitError, match=r"RasterLayer\(COGSource\(geotiff\)"):
         RasterLayer.from_geotiff(geotiff, render=color)  # type: ignore[arg-type]
 
 
@@ -347,7 +348,7 @@ def test_an_expression_of_an_array_that_the_source_does_not_give_raises(tmp_path
     source = open_source(path)
     other = rx.input("other", dtype="uint8")
 
-    with pytest.raises(ValueError, match='reads the array "other"'):
+    with pytest.raises(TraitError, match='reads the array "other"'):
         RasterLayer(source, render=rx.rgb(other, other, other))
 
 
@@ -358,7 +359,7 @@ def test_an_expression_of_two_sources_raises(tmp_path):
     first_red, _, first_blue = first.to_expr()
     _, second_green, _ = second.to_expr()
 
-    with pytest.raises(ValueError, match="reads the tiles of one source only"):
+    with pytest.raises(TraitError, match="reads the tiles of one source only"):
         RasterLayer(first, render=rx.rgb(first_red, second_green, first_blue))
 
 
@@ -376,5 +377,5 @@ def test_an_expression_of_the_array_with_other_parts_raises(tmp_path, parts):
     source = open_source(path)
     red, green, blue = rx.input(input_of(source).name, dtype="uint8", **parts)
 
-    with pytest.raises(ValueError, match="and the source gives it with"):
+    with pytest.raises(TraitError, match="and the source gives it with"):
         RasterLayer(source, render=rx.rgb(red, green, blue))
