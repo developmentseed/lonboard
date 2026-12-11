@@ -206,7 +206,7 @@ def test_arrays_reply_of_a_float64_file_is_float32(tmp_path):
     data = gradient(3, 128, np.float64) + 0.1
     path = write_geotiff(tmp_path / "float64.tif", data)
     source = open_source(path)
-    layer = RasterLayer(source, render_tile=true_color(source))
+    layer = RasterLayer(source, render=true_color(source))
 
     response, buffers, tile = reply_of_first_tile(layer)
     assert response["arrays"] == [
@@ -239,17 +239,17 @@ def test_shader_trait_holds_the_compiled_expression(tmp_path):
     source = open_source(path)
     color = true_color(source)
 
-    layer = RasterLayer(source, render_tile=color)
+    layer = RasterLayer(source, render=color)
     assert layer._shader == Program(color).compile().to_json()
 
 
-def test_render_tile_of_a_source_must_be_a_color(tmp_path):
+def test_render_of_a_source_must_be_a_color(tmp_path):
     path = write_geotiff(tmp_path / "pixel.tif", gradient(3, 128, np.uint8))
     source = open_source(path)
     red, _, _ = source.to_expr()
 
     with pytest.raises(TypeError, match=r"rx\.rgb"):
-        RasterLayer(source, render_tile=red.astype("float32"))
+        RasterLayer(source, render=red.astype("float32"))
 
 
 def test_a_geotiff_in_place_of_a_source_names_geotiff_source(tmp_path):
@@ -258,7 +258,7 @@ def test_a_geotiff_in_place_of_a_source_names_geotiff_source(tmp_path):
     color = true_color(COGSource(geotiff))
 
     with pytest.raises(TypeError, match=r"COGSource\(geotiff\)"):
-        RasterLayer(geotiff, render_tile=color)  # type: ignore[arg-type]
+        RasterLayer(geotiff, render=color)  # type: ignore[arg-type]
 
 
 def test_from_geotiff_refuses_a_color(tmp_path):
@@ -267,7 +267,7 @@ def test_from_geotiff_refuses_a_color(tmp_path):
     color = true_color(COGSource(geotiff))
 
     with pytest.raises(TypeError, match=r"RasterLayer\(COGSource\(geotiff\)"):
-        RasterLayer.from_geotiff(geotiff, render_tile=color)  # type: ignore[arg-type]
+        RasterLayer.from_geotiff(geotiff, render=color)  # type: ignore[arg-type]
 
 
 def test_from_geotiff_takes_a_callback(tmp_path):
@@ -276,8 +276,53 @@ def test_from_geotiff_takes_a_callback(tmp_path):
     def render_tile(tile: Tile) -> EncodedImage | None:  # noqa: ARG001
         return None
 
-    layer = RasterLayer.from_geotiff(open_geotiff(path), render_tile=render_tile)
+    layer = RasterLayer.from_geotiff(open_geotiff(path), render=render_tile)
     assert layer._shader is None
+
+
+def test_from_geotiff_takes_the_old_name_of_render_with_a_warning(tmp_path):
+    path = write_geotiff(tmp_path / "pixel.tif", gradient(3, 128, np.uint8))
+    image = EncodedImage(data=b"an image", media_type="image/png")
+
+    with pytest.warns(DeprecationWarning, match=r"Use render\.") as record:
+        layer = RasterLayer.from_geotiff(
+            open_geotiff(path),
+            render_tile=lambda _: image,
+        )
+
+    # The warning points at the line of the call, so that Jupyter shows it.
+    assert [warning.filename for warning in record] == [__file__]
+    response, buffers, _ = reply_of_first_tile(layer)
+    assert (response["type"], buffers) == ("encoded-image", [b"an image"])
+
+
+def test_from_geotiff_refuses_render_and_its_old_name_together(tmp_path):
+    path = write_geotiff(tmp_path / "pixel.tif", gradient(3, 128, np.uint8))
+
+    def render_tile(tile: Tile) -> EncodedImage | None:  # noqa: ARG001
+        return None
+
+    with pytest.raises(TypeError, match="render_tile is the old name of render"):
+        RasterLayer.from_geotiff(
+            open_geotiff(path),
+            render=render_tile,
+            render_tile=render_tile,
+        )
+
+
+def test_from_geotiff_with_no_callback_names_render(tmp_path):
+    path = write_geotiff(tmp_path / "pixel.tif", gradient(3, 128, np.uint8))
+
+    with pytest.raises(TypeError, match="required keyword-only argument: 'render'"):
+        RasterLayer.from_geotiff(open_geotiff(path))
+
+
+def test_a_layer_of_a_source_does_not_take_the_old_name_of_render(tmp_path):
+    path = write_geotiff(tmp_path / "pixel.tif", gradient(3, 128, np.uint8))
+    source = open_source(path)
+
+    with pytest.raises(TypeError, match="required keyword-only argument: 'render'"):
+        RasterLayer(source, render_tile=true_color(source))  # type: ignore[call-arg]
 
 
 def test_an_expression_with_no_raster_expr_says_how_to_install_it(
@@ -292,13 +337,13 @@ def test_an_expression_with_no_raster_expr_says_how_to_install_it(
     with pytest.raises(ImportError, match=r"pip install 'lonboard\[raster\]'"):
         source.to_expr()
     with pytest.raises(ImportError, match=r"pip install 'lonboard\[raster\]'"):
-        RasterLayer(source, render_tile=color)
+        RasterLayer(source, render=color)
 
 
 def test_arrays_reply_of_a_pixel_interleaved_file_has_no_copy(tmp_path):
     path = write_geotiff(tmp_path / "pixel.tif", gradient(3, 128, np.uint8))
     source = open_source(path)
-    layer = RasterLayer(source, render_tile=true_color(source))
+    layer = RasterLayer(source, render=true_color(source))
 
     response, buffers, tile = reply_of_first_tile(layer)
     assert response == {
@@ -318,7 +363,7 @@ def test_arrays_reply_of_a_band_separate_file_has_no_copy(tmp_path):
     data = gradient(3, 128, np.uint8)
     path = write_geotiff(tmp_path / "band.tif", data, interleave="band")
     source = open_source(path)
-    layer = RasterLayer(source, render_tile=true_color(source))
+    layer = RasterLayer(source, render=true_color(source))
 
     response, buffers, tile = reply_of_first_tile(layer)
     assert response["arrays"] == [
@@ -332,7 +377,7 @@ def test_arrays_reply_has_the_mask_of_the_tile_with_no_copy(tmp_path):
     data, mask = masked_quarter()
     path = write_geotiff(tmp_path / "masked.tif", data, mask=mask)
     source = open_source(path)
-    layer = RasterLayer(source, render_tile=true_color(source))
+    layer = RasterLayer(source, render=true_color(source))
 
     response, buffers, tile = reply_of_first_tile(layer)
     assert response["masks"] == [{"name": input_of(source).mask}]
@@ -348,7 +393,7 @@ def test_an_expression_of_an_array_that_the_source_does_not_give_raises(tmp_path
     other = rx.input("other", dtype="uint8")
 
     with pytest.raises(ValueError, match='reads the array "other"'):
-        RasterLayer(source, render_tile=rx.rgb(other, other, other))
+        RasterLayer(source, render=rx.rgb(other, other, other))
 
 
 def test_an_expression_of_two_sources_raises(tmp_path):
@@ -359,7 +404,7 @@ def test_an_expression_of_two_sources_raises(tmp_path):
     _, second_green, _ = second.to_expr()
 
     with pytest.raises(ValueError, match="reads the tiles of one source only"):
-        RasterLayer(first, render_tile=rx.rgb(first_red, second_green, first_blue))
+        RasterLayer(first, render=rx.rgb(first_red, second_green, first_blue))
 
 
 @pytest.mark.parametrize(
@@ -377,4 +422,4 @@ def test_an_expression_of_the_array_with_other_parts_raises(tmp_path, parts):
     red, green, blue = rx.input(input_of(source).name, dtype="uint8", **parts)
 
     with pytest.raises(ValueError, match="and the source gives it with"):
-        RasterLayer(source, render_tile=rx.rgb(red, green, blue))
+        RasterLayer(source, render=rx.rgb(red, green, blue))
