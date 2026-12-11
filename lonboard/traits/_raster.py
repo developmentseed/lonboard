@@ -120,7 +120,7 @@ class Callback:
     """The callback, with a check that it returns an `EncodedImage` or `None`."""
 
 
-class RenderTrait(FixedErrorTraitType):
+class RasterRenderTrait(FixedErrorTraitType):
     """Validation for the `render` of a RasterLayer: what the layer draws.
 
     This allows as input:

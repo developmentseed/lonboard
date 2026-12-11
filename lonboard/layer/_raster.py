@@ -27,7 +27,7 @@ from lonboard._version import __version__
 from lonboard.layer._base import BaseLayer
 from lonboard.raster import EncodedImage, ParameterWidget, RasterSource
 from lonboard.raster._source import TileArrays, _require_raster_expr
-from lonboard.traits import ProjectionTrait, RenderTrait, TileMatrixSetTrait
+from lonboard.traits import ProjectionTrait, RasterRenderTrait, TileMatrixSetTrait
 from lonboard.traits._raster import Callback, Expression
 
 if TYPE_CHECKING:
@@ -723,7 +723,7 @@ class RasterLayer(BaseLayer, Generic[T]):
 
     _crs: CRS = ProjectionTrait().tag(sync=True)  # type: ignore
 
-    render = RenderTrait()
+    render = RasterRenderTrait()
     """What the layer draws.
 
     For a layer of a source, this is a color of `rx.rgb` or `rx.rgba` of
