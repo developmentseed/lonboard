@@ -35,16 +35,16 @@ class COGSource(RasterSource["Tile"]):
     GeoTIFF (COG). A file with no overviews draws slowly when the map is zoomed out,
     because each of its tiles is a full-resolution tile.
 
-    The input of the source is one array with the bands of the GeoTIFF, in the data
+    The array of the source has the bands of the GeoTIFF, in the data
     type of the file. A `float64` file is read as `float32`, because the browser has
     no 64-bit float: the source converts each tile, and the nodata value of the file.
     A value that `float32` cannot hold becomes an infinity, and a pixel that is not
     finite is not valid. A pixel with the nodata value of the file is not valid, and
     so is a pixel that the internal mask of the file marks as not valid. An alpha
-    band of the file is one band of the input, as each other band is, and it does
+    band of the file is one band of the array, as each other band is, and it does
     not make a pixel not valid.
 
-    The input of each source has a name of its own, so an expression of two sources
+    The array of each source has a name of its own, so an expression of two sources
     reads two arrays.
 
     !!! warning
@@ -133,15 +133,15 @@ class COGSource(RasterSource["Tile"]):
         self._bounds = Bbox(min_x, min_y, max_x, max_y)
         self._center = (min_x + (max_x - min_x) / 2, min_y + (max_y - min_y) / 2)
 
-    def input(self) -> Expr:
-        """Return the input of an expression that reads the tiles of this GeoTIFF.
+    def to_expr(self) -> Expr:
+        """Return this GeoTIFF as a raster-expr expression: the whole array of a tile.
 
-        The input is the whole array, with each band of the file. To get one band,
-        index or unpack the source: `source[3]` is the fourth band, and `red, green,
-        blue, nir = source` gives the bands of a file of four.
+        The expression has each band of the file. To get one band, index or unpack
+        the source: `source[3]` is the fourth band, and `red, green, blue, nir =
+        source` gives the bands of a file of four.
 
         Returns:
-            The input, as an expression of [raster-expr](https://pypi.org/project/raster-expr/).
+            The expression, of [raster-expr](https://pypi.org/project/raster-expr/).
 
         Raises:
             ImportError: If raster-expr is not installed.
