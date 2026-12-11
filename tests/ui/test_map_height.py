@@ -37,8 +37,8 @@ with Sidecar(title="Map", anchor="split-right"):
 """
 
 # The most height of the sidecar under the map. The outputs for errors are under the
-# map, and they have a height of about 20 pixels when they are empty.
-MAX_HEIGHT_UNDER_MAP = 40
+# map, and they take no height when they are empty.
+MAX_HEIGHT_UNDER_MAP = 10
 
 # Whether the kernel of the notebook that JupyterLab shows is idle.
 KERNEL_IS_IDLE = """
