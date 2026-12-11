@@ -1,0 +1,470 @@
+"""A slider moves a parameter of the expression of a RasterLayer, in the browser."""
+
+from __future__ import annotations
+
+import base64
+from typing import TYPE_CHECKING, Any
+
+import numpy as np
+import pytest
+import raster_expr as rx
+from ipywidgets import FloatSlider, jsdlink
+from test_raster_expression import (
+    DEVICE_LOST,
+    EDGE_IMAGE_SIZE,
+    LOSE_DEVICE,
+    PIXEL_ZOOM,
+    READ_TEXTURES,
+    canvas_image,
+    color_matches,
+    fetch,
+    offset_on_map,
+    open_source,
+    show,
+    true_color_layer,
+    wait_for_error,
+    wait_for_tiles,
+)
+
+from lonboard import RasterLayer
+from tests.geotiff_files import gradient, pixel_names, write_geotiff
+
+if TYPE_CHECKING:
+    from async_geotiff import Tile
+    from numpy.typing import NDArray
+    from PIL import Image
+    from playwright.sync_api import Page
+
+    from lonboard.raster import COGSource
+
+# The counters of the runner of a layer, its count of tiles, and whether a loop of
+# passes runs.
+COUNTERS = """
+(id) => {
+  const runner = window.__lonboardTileRunners.get(id);
+  return { ...runner.counters, tiles: runner.tileCount, passing: runner.passing };
+}
+"""
+
+# Keep the runner of a layer and each tile that it has, to look at them later.
+KEEP_TILES = """
+(id) => {
+  window.__keptRunner = window.__lonboardTileRunners.get(id);
+  window.__keptTiles = [...window.__keptRunner.records];
+  return window.__keptTiles.length;
+}
+"""
+
+# For each kept tile: whether deck.gl released it, and whether its arrays are freed
+# on the GPU. A run on freed arrays fails with a validation error of WebGPU.
+KEPT_TILES_FREED = """
+async () => {
+  const result = [];
+  for (const tile of window.__keptTiles) {
+    const output = window.__keptRunner.dispatch(tile.inputs);
+    const error = await output.error;
+    output.destroy();
+    result.push({ released: tile.released, freed: error !== null });
+  }
+  return result;
+}
+"""
+
+# The corner of the image of `EDGE_IMAGE_SIZE` pixels, at a zoom where each pixel of
+# the file is about 58 pixels of the map.
+CORNER_VIEW_STATE = {"longitude": 2.455, "latitude": -2.455, "zoom": PIXEL_ZOOM}
+
+
+def threshold_layer(source: COGSource, threshold: rx.Parameter) -> RasterLayer:
+    """Return a layer that draws the red band where it is above `threshold`."""
+    red, green, blue = source
+    color = rx.rgb(rx.where(red > threshold, red, 0), green, blue)
+    return RasterLayer(source, render_tile=color)
+
+
+def threshold_color(data: NDArray[np.uint8], threshold: float) -> NDArray[np.uint8]:
+    """Return the colors of `threshold_layer` for the bands `data`, on the CPU."""
+    red, green, blue = data
+    alpha = np.full_like(red, 255)
+    return np.stack([np.where(red > threshold, red, 0), green, blue, alpha], axis=-1)
+
+
+def counters(page_session: Page, layer: RasterLayer) -> dict[str, Any]:
+    return page_session.evaluate(COUNTERS, layer.model_id)
+
+
+def wait_for_passes(
+    page_session: Page,
+    layer: RasterLayer,
+    passes: int,
+) -> dict[str, Any]:
+    """Wait until the runner of a layer ran `passes` passes and runs none.
+
+    Return its counters, after the map has drawn the colors of the last pass.
+    """
+    current = counters(page_session, layer)
+    for _ in range(80):
+        if current["passes"] >= passes and not current["passing"]:
+            break
+        page_session.wait_for_timeout(100)
+        current = counters(page_session, layer)
+
+    page_session.wait_for_timeout(500)
+    return current
+
+
+def check_textures(
+    page_session: Page,
+    layer: RasterLayer,
+    source: COGSource,
+    threshold: float,
+) -> int:
+    """Check that the textures of each tile have the colors at `threshold`.
+
+    Return the number of tiles.
+    """
+    tiles = page_session.evaluate(READ_TEXTURES, layer.model_id)
+    for tile in tiles:
+        fetched: Tile = fetch(source, tile["x"], tile["y"], tile["z"])
+        expected = threshold_color(fetched.array.data, threshold)
+        drawn = np.frombuffer(base64.b64decode(tile["color"]), np.uint8)
+        np.testing.assert_array_equal(drawn.reshape(expected.shape), expected)
+    return len(tiles)
+
+
+def wrong_pixels(
+    image: Image.Image,
+    data: NDArray[np.uint8],
+    threshold: float,
+) -> tuple[int, list[Any]]:
+    """Compare the screen near the corner of the image with the colors at `threshold`.
+
+    Return the number of pixels of the file on the screen, and each wrong one.
+    """
+    expected = threshold_color(data, threshold)
+    checked, wrong = 0, []
+    for row in range(238, EDGE_IMAGE_SIZE):
+        for column in range(238, EDGE_IMAGE_SIZE):
+            dx, dy = offset_on_map(column + 0.5, row + 0.5, CORNER_VIEW_STATE)
+            x, y = image.width / 2 + dx, image.height / 2 + dy
+            if not (0 <= x < image.width and 0 <= y < image.height):
+                continue
+
+            checked += 1
+            drawn = image.getpixel((x, y))
+            assert isinstance(drawn, tuple)
+            color = tuple(int(value) for value in expected[row, column, :3])
+            if not color_matches(drawn, color):
+                wrong.append(((row, column), drawn, color))
+    return checked, wrong
+
+
+@pytest.mark.usefixtures("solara_test")
+def test_a_slider_moves_the_threshold_on_the_map(page_session, tmp_path):
+    data = pixel_names(EDGE_IMAGE_SIZE)
+    source = open_source(write_geotiff(tmp_path / "pixel_names.tif", data))
+    threshold = rx.param(240.0)
+    layer = threshold_layer(source, threshold)
+    slider = FloatSlider(value=240.0, min=230.0, max=250.0, step=0.5)
+    jsdlink((slider, "value"), (layer.parameter(threshold), "value"))
+    _, canvas = show(page_session, layer, CORNER_VIEW_STATE)
+    assert wait_for_tiles(page_session, layer) > 0
+    checked, wrong = wrong_pixels(canvas_image(page_session, canvas), data, 240.0)
+    assert (checked > 50, wrong) == (True, [])
+    passes = counters(page_session, layer)["passes"]
+
+    # The columns 241 to 244 of the file draw their red band at 240, and not at 244.5.
+    slider.value = 244.5
+    wait_for_passes(page_session, layer, passes + 1)
+
+    checked, wrong = wrong_pixels(canvas_image(page_session, canvas), data, 244.5)
+    assert (checked > 50, wrong[:10]) == (True, [])
+
+
+@pytest.mark.usefixtures("solara_test")
+def test_a_move_runs_each_tile_once_with_no_upload_and_no_tile_request(
+    page_session,
+    tmp_path,
+):
+    path = write_geotiff(tmp_path / "gradient.tif", gradient(3, 256, np.uint8))
+    source = open_source(path)
+    threshold = rx.param(100.0)
+    layer = threshold_layer(source, threshold)
+    requests = []
+    fetch_tile = layer._fetch_tile
+
+    async def count_and_fetch(x: int, y: int, z: int) -> Tile:
+        requests.append((x, y, z))
+        return await fetch_tile(x=x, y=y, z=z)
+
+    layer._fetch_tile = count_and_fetch
+    shaders = []
+    layer.observe(shaders.append, "_shader")
+    slider = FloatSlider(value=100.0, min=0.0, max=255.0)
+    jsdlink((slider, "value"), (layer.parameter(threshold), "value"))
+    show(page_session, layer)
+    assert wait_for_tiles(page_session, layer) >= 16
+    page_session.evaluate(KEEP_TILES, layer.model_id)
+    before = counters(page_session, layer)
+    requested = len(requests)
+
+    slider.value = 180.0
+    after = wait_for_passes(page_session, layer, before["passes"] + 1)
+
+    assert after["dispatches"] - before["dispatches"] == after["tiles"]
+    assert (after["uploads"], after["pipelines"]) == (before["uploads"], 1)
+    assert page_session.evaluate(
+        "(id) => window.__lonboardTileRunners.get(id) === window.__keptRunner",
+        layer.model_id,
+    )
+    assert (len(requests), shaders) == (requested, [])
+    assert check_textures(page_session, layer, source, 180.0) == after["tiles"]
+
+
+@pytest.mark.usefixtures("solara_test")
+def test_a_pass_draws_the_newest_value_and_skips_the_values_between(
+    page_session,
+    tmp_path,
+):
+    path = write_geotiff(tmp_path / "gradient.tif", gradient(3, 256, np.uint8))
+    source = open_source(path)
+    threshold = rx.param(100.0)
+    layer = threshold_layer(source, threshold)
+    slot = layer.parameter(threshold)._slot
+    show(page_session, layer)
+    assert wait_for_tiles(page_session, layer) > 0
+    before = counters(page_session, layer)
+
+    # 20 values in one task of the page: the first one starts a pass, and the others
+    # wait for it. The next pass takes the last one.
+    page_session.evaluate(
+        """([id, slot]) => {
+          const runner = window.__lonboardTileRunners.get(id);
+          for (let value = 101; value <= 120; value++) {
+            runner.setParameter(slot, value);
+          }
+        }""",
+        [layer.model_id, slot],
+    )
+    after = wait_for_passes(page_session, layer, before["passes"] + 2)
+
+    assert after["passes"] - before["passes"] == 2
+    assert after["dispatches"] - before["dispatches"] == 2 * after["tiles"]
+    assert check_textures(page_session, layer, source, 120.0) == after["tiles"]
+
+
+@pytest.mark.usefixtures("solara_test")
+def test_a_value_set_before_the_map_shows_draws_the_first_tiles(page_session, tmp_path):
+    path = write_geotiff(tmp_path / "gradient.tif", gradient(3, 256, np.uint8))
+    source = open_source(path)
+    threshold = rx.param(100.0)
+    layer = threshold_layer(source, threshold)
+    layer.parameter(threshold).value = 180.0
+
+    show(page_session, layer)
+    tiles = wait_for_tiles(page_session, layer)
+
+    assert counters(page_session, layer)["passes"] == 0
+    assert check_textures(page_session, layer, source, 180.0) == tiles
+
+
+@pytest.mark.usefixtures("solara_test")
+def test_a_widget_made_after_the_map_shows_moves_the_map(page_session, tmp_path):
+    path = write_geotiff(tmp_path / "gradient.tif", gradient(3, 256, np.uint8))
+    source = open_source(path)
+    threshold = rx.param(100.0)
+    layer = threshold_layer(source, threshold)
+    show(page_session, layer)
+    assert wait_for_tiles(page_session, layer) > 0
+    passes = counters(page_session, layer)["passes"]
+
+    layer.parameter(threshold).value = 180.0
+    after = wait_for_passes(page_session, layer, passes + 1)
+
+    assert check_textures(page_session, layer, source, 180.0) == after["tiles"]
+
+
+@pytest.mark.usefixtures("solara_test")
+def test_the_value_that_a_parameter_has_runs_nothing(page_session, tmp_path):
+    path = write_geotiff(tmp_path / "gradient.tif", gradient(3, 256, np.uint8))
+    threshold = rx.param(100.0)
+    layer = threshold_layer(open_source(path), threshold)
+    slot = layer.parameter(threshold)._slot
+    show(page_session, layer)
+    assert wait_for_tiles(page_session, layer) > 0
+    before = counters(page_session, layer)
+
+    page_session.evaluate(
+        "([id, slot]) => window.__lonboardTileRunners.get(id).setParameter(slot, 100)",
+        [layer.model_id, slot],
+    )
+    page_session.wait_for_timeout(500)
+
+    assert counters(page_session, layer) == before
+
+
+@pytest.mark.usefixtures("solara_test")
+def test_the_arrays_of_a_load_that_aborts_are_freed(page_session, tmp_path):
+    path = write_geotiff(tmp_path / "gradient.tif", gradient(3, 256, np.uint8))
+    layer = true_color_layer(open_source(path))
+    show(page_session, layer)
+    assert wait_for_tiles(page_session, layer) > 0
+
+    # A tile of 4 by 4 pixels whose signal aborts after its upload and its run.
+    load = page_session.evaluate(
+        """async (id) => {
+          const runner = window.__lonboardTileRunners.get(id);
+          const before = runner.counters.inputsOnGpu;
+          const [input] = runner.program.pipeline.inputs;
+          const data = new Uint8Array(4 * 4 * 3);
+          const tile = {
+            width: 4,
+            height: 4,
+            arrays: new Map([[input.name, { data, axes: input.axes }]]),
+            masks: new Map(),
+          };
+          const controller = new AbortController();
+          controller.abort();
+          const index = { x: 0, y: 0, z: 0 };
+          let error = null;
+          try {
+            await runner.loadTile(tile, { device: null, index, signal: controller.signal });
+          } catch (thrown) {
+            error = thrown.name;
+          }
+          return { error, freed: runner.counters.inputsOnGpu === before };
+        }""",
+        layer.model_id,
+    )
+
+    assert load == {"error": "AbortError", "freed": True}
+
+
+@pytest.mark.usefixtures("solara_test")
+def test_a_tile_that_loads_during_a_change_gets_the_new_value(page_session, tmp_path):
+    path = write_geotiff(tmp_path / "gradient.tif", gradient(3, 256, np.uint8))
+    threshold = rx.param(100.0)
+    layer = threshold_layer(open_source(path), threshold)
+    slot = layer.parameter(threshold)._slot
+    show(page_session, layer)
+    assert wait_for_tiles(page_session, layer) > 0
+
+    # The runner keeps no tile, so the change runs no pass. Then one task of the page
+    # starts the load of a tile of 4 by 4 pixels, which runs with the value 100, and
+    # changes the value. The tile must get one more run when it has loaded.
+    shown = page_session.evaluate(
+        """async ([id, slot]) => {
+          const runner = window.__lonboardTileRunners.get(id);
+          for (const record of [...runner.records]) {
+            runner.release(record);
+          }
+          const [input] = runner.program.pipeline.inputs;
+          const data = new Uint8Array(4 * 4 * 3);
+          const tile = {
+            width: 4,
+            height: 4,
+            arrays: new Map([[input.name, { data, axes: input.axes }]]),
+            masks: new Map(),
+          };
+          const device = window.__deck.device;
+          const index = { x: 0, y: 0, z: 0 };
+          const loading = runner.loadTile(tile, { device, index });
+          runner.setParameter(slot, 180);
+          window.__loadedRecord = await loading;
+          return window.__loadedRecord.shown === runner.generation;
+        }""",
+        [layer.model_id, slot],
+    )
+    assert shown is False
+    wait_for_passes(page_session, layer, 1)
+
+    assert page_session.evaluate(
+        "(id) => window.__loadedRecord.shown === window.__lonboardTileRunners.get(id).generation",
+        layer.model_id,
+    )
+
+
+@pytest.mark.usefixtures("solara_test")
+def test_the_arrays_of_a_tile_that_the_map_drops_are_freed(page_session, tmp_path):
+    path = write_geotiff(tmp_path / "gradient.tif", gradient(3, 256, np.uint8))
+    layer = true_color_layer(open_source(path), max_cache_size=4)
+    m, _ = show(page_session, layer)
+    assert wait_for_tiles(page_session, layer) == 16
+    page_session.evaluate(KEEP_TILES, layer.model_id)
+
+    # At zoom 6, after zoom 3, the map drops the 16 tiles of the finest level.
+    m.set_view_state(zoom=3)
+    page_session.wait_for_timeout(2000)
+    m.set_view_state(zoom=6)
+    page_session.wait_for_timeout(3000)
+
+    tiles = page_session.evaluate(KEPT_TILES_FREED)
+    assert sum(tile["released"] for tile in tiles) >= 11
+    assert [tile["freed"] for tile in tiles] == [tile["released"] for tile in tiles]
+
+
+@pytest.mark.usefixtures("solara_test")
+def test_the_arrays_of_each_tile_of_a_layer_that_leaves_the_map_are_freed(
+    page_session,
+    tmp_path,
+):
+    path = write_geotiff(tmp_path / "gradient.tif", gradient(3, 256, np.uint8))
+    layer = true_color_layer(open_source(path))
+    m, _ = show(page_session, layer)
+    assert wait_for_tiles(page_session, layer) > 0
+    kept = page_session.evaluate(KEEP_TILES, layer.model_id)
+
+    m.layers = ()
+    page_session.wait_for_timeout(2000)
+
+    tiles = page_session.evaluate(KEPT_TILES_FREED)
+    assert tiles == [{"released": True, "freed": True}] * kept
+
+
+@pytest.mark.usefixtures("solara_test")
+def test_a_move_after_a_lost_device_runs_nothing(page_session, tmp_path):
+    path = write_geotiff(tmp_path / "gradient.tif", gradient(3, 256, np.uint8))
+    threshold = rx.param(100.0)
+    layer = threshold_layer(open_source(path), threshold)
+    slider = FloatSlider(value=100.0, min=0.0, max=255.0)
+    jsdlink((slider, "value"), (layer.parameter(threshold), "value"))
+    show(page_session, layer)
+    assert wait_for_tiles(page_session, layer) > 0
+    page_session.evaluate(LOSE_DEVICE, layer.model_id)
+    wait_for_error(page_session, layer, DEVICE_LOST)
+    before = counters(page_session, layer)
+
+    slider.value = 180.0
+    page_session.wait_for_timeout(1500)
+
+    assert counters(page_session, layer)["dispatches"] == before["dispatches"]
+    [text] = [output["text"] for output in layer._error_output.outputs]
+    assert DEVICE_LOST in text
+
+
+@pytest.mark.usefixtures("solara_test")
+def test_a_slider_moved_in_the_page_moves_the_map(page_session, tmp_path):
+    from IPython.display import display
+
+    path = write_geotiff(tmp_path / "gradient.tif", gradient(3, 256, np.uint8))
+    source = open_source(path)
+    threshold = rx.param(100.0)
+    layer = threshold_layer(source, threshold)
+    widget = layer.parameter(threshold)
+    slider = FloatSlider(value=100.0, min=0.0, max=255.0, step=10.0)
+    jsdlink((slider, "value"), (widget, "value"))
+    display(slider)
+    show(page_session, layer)
+    assert wait_for_tiles(page_session, layer) > 0
+    before = counters(page_session, layer)
+
+    # Two steps of the slider, with the keys of the page.
+    handle = page_session.locator(".noUi-handle").first
+    handle.focus()
+    handle.press("ArrowRight")
+    handle.press("ArrowRight")
+    after = wait_for_passes(page_session, layer, before["passes"] + 1)
+
+    assert check_textures(page_session, layer, source, 120.0) == after["tiles"]
+    # The slider adds its steps in floats, so its value can be 119.99999999999999.
+    assert (slider.value, widget.value) == pytest.approx((120.0, 120.0))
