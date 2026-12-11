@@ -14,7 +14,7 @@ from raster_expr.client import Input, Program
 from lonboard import RasterLayer
 from lonboard.layer._raster import _handle_tile_request
 from lonboard.raster import COGSource, EncodedImage
-from tests.geotiff_files import gradient, write_geotiff
+from tests.geotiff_files import gradient, masked_quarter, write_geotiff
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -129,6 +129,46 @@ def test_the_inputs_of_two_sources_are_two_arrays(tmp_path):
 
     program = Program(rx.rgb(first_red, second_red, first_red))
     assert len(program.inputs) == 2
+
+
+def test_input_has_the_mask_of_a_file_with_an_internal_mask(tmp_path):
+    data, mask = masked_quarter()
+    path = write_geotiff(tmp_path / "masked.tif", data, mask=mask)
+    source = open_source(path)
+
+    assert input_of(source).mask is not None
+
+
+def test_input_has_no_mask_for_a_file_with_no_internal_mask(tmp_path):
+    path = write_geotiff(tmp_path / "pixel.tif", gradient(3, 128, np.uint8))
+    source = open_source(path)
+
+    assert input_of(source).mask is None
+
+
+def test_the_inputs_of_two_sources_have_two_masks(tmp_path):
+    data, mask = masked_quarter()
+    first = open_source(write_geotiff(tmp_path / "first.tif", data, mask=mask))
+    second = open_source(write_geotiff(tmp_path / "second.tif", data, mask=mask))
+    first_red, _, _ = first.to_expr()
+    second_red, _, _ = second.to_expr()
+
+    program = Program(rx.rgb(first_red, second_red, first_red))
+    assert len({image.mask for image in program.inputs.values()}) == 2
+
+
+def test_a_file_whose_overviews_have_no_mask_is_refused(tmp_path):
+    data, mask = masked_quarter()
+    path = write_geotiff(
+        tmp_path / "masked.tif",
+        data,
+        mask=mask,
+        masked_overviews=False,
+    )
+    geotiff = open_geotiff(path)
+
+    with pytest.raises(ValueError, match="its overviews 1, 2 have none"):
+        COGSource(geotiff)
 
 
 def test_a_file_of_int64_is_refused(tmp_path):
@@ -268,6 +308,7 @@ def test_arrays_reply_of_a_pixel_interleaved_file_has_no_copy(tmp_path):
         "arrays": [
             {"name": input_of(source).name, "dtype": "uint8", "axes": ["y", "x", 3]},
         ],
+        "masks": [],
     }
     [image] = buffers
     assert np.shares_memory(np.asarray(image), tile.array.data)
@@ -285,3 +326,17 @@ def test_arrays_reply_of_a_band_separate_file_has_no_copy(tmp_path):
     ]
     [image] = buffers
     assert np.shares_memory(np.asarray(image), tile.array.data)
+
+
+def test_arrays_reply_has_the_mask_of_the_tile_with_no_copy(tmp_path):
+    data, mask = masked_quarter()
+    path = write_geotiff(tmp_path / "masked.tif", data, mask=mask)
+    source = open_source(path)
+    layer = RasterLayer(source, render_tile=true_color(source))
+
+    response, buffers, tile = reply_of_first_tile(layer)
+    assert response["masks"] == [{"name": input_of(source).mask}]
+    [_, tile_mask] = buffers
+    # The first tile is in the masked quarter, where each pixel is not valid.
+    assert np.shares_memory(np.asarray(tile_mask), tile.array.mask)
+    assert not np.asarray(tile_mask).any()

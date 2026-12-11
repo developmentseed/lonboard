@@ -12,6 +12,7 @@ from lonboard.raster._source._base import (
     StorageType,
     TileArray,
     TileArrays,
+    TileMask,
     _require_raster_expr,
 )
 
@@ -24,7 +25,7 @@ Dimension = Literal["y", "x", "band"]
 """A dimension of the array of a GeoTIFF: its rows, its columns or its bands."""
 
 _SOURCE_NUMBERS = itertools.count()
-"""The number of each new source, which makes the name of its input."""
+"""The number of each new source, which makes the names of its input and its mask."""
 
 
 class COGSource(RasterSource["Tile"]):
@@ -38,9 +39,10 @@ class COGSource(RasterSource["Tile"]):
     type of the file. A `float64` file is read as `float32`, because the browser has
     no 64-bit float: the source converts each tile, and the nodata value of the file.
     A value that `float32` cannot hold becomes an infinity, and a pixel that is not
-    finite is not valid. A pixel with the nodata value of the file is not valid. An
-    alpha band of the file is one band of the array, as each other band is, and it
-    does not make a pixel not valid.
+    finite is not valid. A pixel with the nodata value of the file is not valid, and
+    so is a pixel that the internal mask of the file marks as not valid. An alpha
+    band of the file is one band of the array, as each other band is, and it does
+    not make a pixel not valid.
 
     The array of each source has a name of its own, so an expression of two sources
     reads two arrays.
@@ -77,8 +79,9 @@ class COGSource(RasterSource["Tile"]):
         Raises:
             ValueError: If the data type of the GeoTIFF is not one of `int8`,
                 `int16`, `int32`, `uint8`, `uint16`, `uint32`, `float32` and
-                `float64`. Also if
-                the file is not pixel-interleaved or band-interleaved.
+                `float64`. Also if the file is not pixel-interleaved or
+                band-interleaved, or if the full-resolution image has an internal
+                mask and an overview has none, or the reverse.
 
         """
         from async_geotiff.enums import Interleaving
@@ -96,6 +99,7 @@ class COGSource(RasterSource["Tile"]):
                 self._nodata = float(np.float32(self._nodata))
 
         self._name = f"cog-{next(_SOURCE_NUMBERS)}"
+        self._mask_name = f"{self._name}-mask"
 
         self._dimensions: tuple[Dimension, ...]
         match geotiff.interleaving:
@@ -120,6 +124,7 @@ class COGSource(RasterSource["Tile"]):
             *reversed(geotiff.overviews),
             geotiff,
         ]
+        self._has_mask = _has_mask(geotiff)
         self._tile_matrix_set = generate_tms(geotiff)
         self._crs = geotiff.crs
 
@@ -156,6 +161,7 @@ class COGSource(RasterSource["Tile"]):
             self._name,
             dtype=self._dtype,
             nodata=self._nodata,
+            mask=self._mask_name if self._has_mask else None,
             dims=dims,
         )
 
@@ -178,11 +184,47 @@ class COGSource(RasterSource["Tile"]):
         axes = tuple(
             array.count if name == "band" else name for name in self._dimensions
         )
+
+        masks: tuple[TileMask, ...] = ()
+        if self._has_mask:
+            # `__init__` checks that each image of the file has a mask.
+            assert array.mask is not None
+
+            # The mask is `True` where a pixel is valid, so its bytes are 1 there.
+            mask = np.ascontiguousarray(array.mask).view(np.uint8)
+            masks = (TileMask(name=self._mask_name, data=mask),)
+
         return TileArrays(
             width=array.width,
             height=array.height,
             arrays=(TileArray(name=self._name, data=data, axes=axes),),
+            masks=masks,
         )
+
+
+def _has_mask(geotiff: GeoTIFF) -> bool:
+    """Return whether the full-resolution image and each overview have an internal mask.
+
+    Raises:
+        ValueError: If the full-resolution image has an internal mask and an overview
+            has none, or the reverse.
+
+    """
+    has_mask = geotiff.mask_ifd is not None
+    # The overviews are numbered from 1, finest first, as in the file.
+    others = [
+        str(number)
+        for number, overview in enumerate(geotiff.overviews, start=1)
+        if (overview.mask_ifd is not None) != has_mask
+    ]
+    if others:
+        raise ValueError(
+            f"The GeoTIFF has an internal mask, and its overviews {', '.join(others)} have none. A source reads a mask only from a file with a mask in each overview."
+            if has_mask
+            else f"The GeoTIFF has no internal mask, and its overviews {', '.join(others)} have one. A source reads a mask only from a file with a mask in each overview.",
+        )
+
+    return has_mask
 
 
 def _storage_type(dtype: np.dtype | None) -> StorageType:

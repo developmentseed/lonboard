@@ -196,7 +196,8 @@ async def _handle_tile_request(
 def _send_tile_arrays(widget: RasterLayer, msg_id: str, tile: TileArrays) -> None:
     """Send the arrays of a tile, as the `arrays` variant of the reply.
 
-    The buffers are views of the bytes of the arrays, in the order of `arrays`.
+    The buffers are views of the bytes of the arrays, in the order of `arrays`, and
+    then of the bytes of the masks, in the order of `masks`.
     """
     widget.send(
         {
@@ -214,9 +215,13 @@ def _send_tile_arrays(widget: RasterLayer, msg_id: str, tile: TileArrays) -> Non
                     }
                     for array in tile.arrays
                 ],
+                "masks": [{"name": mask.name} for mask in tile.masks],
             },
         },
-        [_bytes_of(array.data) for array in tile.arrays],
+        [
+            *(_bytes_of(array.data) for array in tile.arrays),
+            *(_bytes_of(mask.data) for mask in tile.masks),
+        ],
     )
 
 

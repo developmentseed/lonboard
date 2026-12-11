@@ -42,6 +42,11 @@ export interface SourceTile {
    * axes that differ from those of the shader.
    */
   readonly arrays: ReadonlyMap<string, ArrayWithAxes>;
+  /**
+   * Each mask of the tile, by its name: one byte for each pixel, 0 where the
+   * pixel is not valid.
+   */
+  readonly masks: ReadonlyMap<string, Uint8Array>;
 }
 
 /** A program that runs on the tiles: its pipeline, and its parameters. */
@@ -218,7 +223,10 @@ export class TileRunner {
     this.program.values.destroy();
   }
 
-  /** Upload the arrays of a tile, in the order of the inputs of the shader. */
+  /**
+   * Upload the arrays and the masks of a tile, in the order of the inputs and
+   * of the masks of the shader.
+   */
   private upload(tile: SourceTile): TileInputs {
     const inputs = this.program.pipeline.inputs.map(({ name }) => {
       const array = tile.arrays.get(name);
@@ -227,8 +235,15 @@ export class TileRunner {
       }
       return array;
     });
+    const masks = this.program.pipeline.masks.map(({ name }) => {
+      const mask = tile.masks.get(name);
+      if (mask === undefined) {
+        throw new Error(`The tile has no mask "${name}"`);
+      }
+      return mask;
+    });
     const { width, height } = tile;
-    return uploadInputs(this.device, { width, height, inputs });
+    return uploadInputs(this.device, { width, height, inputs, masks });
   }
 
   /** Dispatch the program on the inputs of a tile, and read its colors back. */

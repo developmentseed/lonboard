@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING, Any, Generic, Literal, SupportsIndex, TypeVar
 if TYPE_CHECKING:
     from collections.abc import Iterator
 
+    import numpy as np
     from morecantile import TileMatrixSet
     from numpy.typing import NDArray
     from pyproj import CRS
@@ -41,6 +42,17 @@ class TileArray:
 
 
 @dataclass(frozen=True)
+class TileMask:
+    """One mask of a tile, as the page uploads it."""
+
+    name: str
+    """The name of the mask that an input of the expression has."""
+
+    data: NDArray[np.uint8]
+    """One byte for each pixel, C-contiguous: 0 where the pixel is not valid."""
+
+
+@dataclass(frozen=True)
 class TileArrays:
     """The arrays of one tile, which the page runs an expression on."""
 
@@ -52,6 +64,9 @@ class TileArrays:
 
     arrays: tuple[TileArray, ...]
     """Each array of the tile."""
+
+    masks: tuple[TileMask, ...]
+    """Each mask of the tile."""
 
 
 class RasterSource(ABC, Generic[T]):

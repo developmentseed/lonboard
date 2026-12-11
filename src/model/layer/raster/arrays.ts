@@ -16,10 +16,16 @@ export interface ArrayDescription {
   readonly axes: readonly InputAxis[];
 }
 
+/** One mask of an `arrays` reply. */
+export interface MaskDescription {
+  /** The name of the mask that an input of the shader has. */
+  readonly name: string;
+}
+
 /**
  * The reply of Python to a tile request of a layer that draws an expression.
  * The buffers of the message are the bytes of the arrays, in the order of
- * `arrays`.
+ * `arrays`, and then the bytes of the masks, in the order of `masks`.
  */
 export interface ArraysReply {
   /** The kind of the reply. */
@@ -30,6 +36,8 @@ export interface ArraysReply {
   readonly height: number;
   /** Each array of the tile. */
   readonly arrays: readonly ArrayDescription[];
+  /** Each mask of the tile: one byte for each pixel, 0 where it is not valid. */
+  readonly masks: readonly MaskDescription[];
 }
 
 /** The typed array of each data type. */
@@ -55,9 +63,11 @@ export function decodeTileArrays(
   reply: ArraysReply,
   buffers: readonly DataView[],
 ): SourceTile {
-  if (buffers.length !== reply.arrays.length) {
+  const arrayCount = reply.arrays.length;
+  const maskCount = reply.masks.length;
+  if (buffers.length !== arrayCount + maskCount) {
     throw new Error(
-      `The reply has ${reply.arrays.length} arrays and ${buffers.length} buffers`,
+      `The reply has ${arrayCount} arrays, ${maskCount} masks and ${buffers.length} buffers`,
     );
   }
 
@@ -65,7 +75,13 @@ export function decodeTileArrays(
   for (const [index, { name, dtype, axes }] of reply.arrays.entries()) {
     arrays.set(name, { data: typedArray(dtype, buffers[index]), axes });
   }
-  return { width: reply.width, height: reply.height, arrays };
+
+  const masks = new Map<string, Uint8Array>();
+  for (const [index, { name }] of reply.masks.entries()) {
+    const { buffer, byteOffset, byteLength } = buffers[arrayCount + index];
+    masks.set(name, new Uint8Array(buffer, byteOffset, byteLength));
+  }
+  return { width: reply.width, height: reply.height, arrays, masks };
 }
 
 /** Return the elements of a buffer as the typed array of `dtype`. */

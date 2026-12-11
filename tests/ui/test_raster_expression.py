@@ -19,7 +19,13 @@ from test_utils import setup_map_widget
 
 from lonboard import Map, RasterLayer
 from lonboard.raster import COGSource
-from tests.geotiff_files import gradient, masked_quarter, pixel_names, write_geotiff
+from tests.geotiff_files import (
+    gradient,
+    masked_quarter,
+    pixel_names,
+    stripes,
+    write_geotiff,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Coroutine
@@ -183,7 +189,8 @@ def true_color_of_tile(tile: Tile) -> tuple[NDArray[np.uint8], NDArray[np.uint8]
     red, green, blue = tile.array.data
     alpha = np.full_like(red, 255)
     rgba = np.stack([red, green, blue, alpha], axis=-1)
-    valid = np.ones(red.shape, dtype=np.uint8)
+    assert tile.array.mask is not None
+    valid = tile.array.mask.astype(np.uint8)
     return rgba, valid
 
 
@@ -227,6 +234,26 @@ def test_expression_of_a_geotiff_draws_its_tiles(page_session, tmp_path):
 
 
 @pytest.mark.usefixtures("solara_test")
+def test_masked_quarter_of_a_geotiff_is_transparent(page_session, tmp_path):
+    data, mask = masked_quarter()
+    path = write_geotiff(tmp_path / "masked_quarter.tif", data, mask=mask)
+    source = open_source(path)
+    red, _, blue = source.to_expr()
+    # The bands of the masked quarter are 0, which this color draws as black.
+    layer = RasterLayer(source, render_tile=rx.rgb(red * 200, 0, blue * 80))
+    _, canvas = show(page_session, layer)
+
+    assert wait_for_tiles(page_session, layer) > 0
+    # Left of the image, the map shows what is under it.
+    background = pixel_at(page_session, canvas, -3 * QUARTER_OFFSET_PX, 0)
+    assert not color_matches(background, (0, 0, 0))
+    pixel = pixel_at(page_session, canvas, -QUARTER_OFFSET_PX, -QUARTER_OFFSET_PX)
+    assert color_matches(pixel, background), (
+        f"The masked quarter is {pixel}, expected the background {background}"
+    )
+
+
+@pytest.mark.usefixtures("solara_test")
 @pytest.mark.parametrize("interleave", ["pixel", "band"])
 def test_textures_of_each_tile_have_the_colors_of_the_reference(
     page_session,
@@ -234,7 +261,13 @@ def test_textures_of_each_tile_have_the_colors_of_the_reference(
     interleave,
 ):
     data = gradient(3, 256, np.uint8)
-    path = write_geotiff(tmp_path / "gradient.tif", data, interleave=interleave)
+    _, mask = masked_quarter()
+    path = write_geotiff(
+        tmp_path / "gradient.tif",
+        data,
+        interleave=interleave,
+        mask=mask,
+    )
     source = open_source(path)
     layer = true_color_layer(source)
     show(page_session, layer)
@@ -251,7 +284,13 @@ def test_each_pixel_of_an_edge_tile_draws_where_it_is(
     interleave,
 ):
     data = pixel_names(EDGE_IMAGE_SIZE)
-    path = write_geotiff(tmp_path / "pixel_names.tif", data, interleave=interleave)
+    mask = stripes(EDGE_IMAGE_SIZE)
+    path = write_geotiff(
+        tmp_path / "pixel_names.tif",
+        data,
+        interleave=interleave,
+        mask=mask,
+    )
     source = open_source(path)
     layer = true_color_layer(source)
     # The bottom right corner of the image, in its edge tiles.
@@ -261,18 +300,32 @@ def test_each_pixel_of_an_edge_tile_draws_where_it_is(
     assert wait_for_tiles(page_session, layer) > 0
 
     image = canvas_image(page_session, canvas)
+
+    def drawn_at(column: float, row: float) -> tuple[int, ...] | None:
+        dx, dy = offset_on_map(column, row, view_state)
+        x, y = image.width / 2 + dx, image.height / 2 + dy
+        if not (0 <= x < image.width and 0 <= y < image.height):
+            return None
+        pixel = image.getpixel((x, y))
+        assert isinstance(pixel, tuple)
+        return pixel
+
+    # Right of the image, the map shows what is under it.
+    background = drawn_at(EDGE_IMAGE_SIZE + 3.5, 245.5)
+    assert background is not None
     wrong = []
     checked = 0
     for row in range(238, EDGE_IMAGE_SIZE):
         for column in range(238, EDGE_IMAGE_SIZE):
-            dx, dy = offset_on_map(column + 0.5, row + 0.5, view_state)
-            x, y = image.width / 2 + dx, image.height / 2 + dy
-            if not (0 <= x < image.width and 0 <= y < image.height):
+            drawn = drawn_at(column + 0.5, row + 0.5)
+            if drawn is None:
                 continue
             checked += 1
-            drawn = image.getpixel((x, y))
-            expected = tuple(int(value) for value in data[:, row, column])
-            assert isinstance(drawn, tuple)
+            expected = (
+                tuple(int(value) for value in data[:, row, column])
+                if mask[row, column]
+                else background
+            )
             if not color_matches(drawn, expected):
                 wrong.append(((row, column), drawn, expected))
 

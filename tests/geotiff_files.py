@@ -12,18 +12,21 @@ if TYPE_CHECKING:
     from numpy.typing import NDArray
 
 
-def write_geotiff(
+def write_geotiff(  # noqa: PLR0913
     path: Path,
     data: NDArray,
     *,
     interleave: Literal["pixel", "band"] = "pixel",
     nodata: float | None = None,
     mask: NDArray[np.bool_] | None = None,
+    masked_overviews: bool = True,
 ) -> Path:
     """Write a tiled GeoTIFF of `data`, whose shape is `(bands, height, width)`.
 
     The file is in EPSG:4326, with 64-pixel tiles and two overviews. `mask` is `True`
-    where a pixel is valid, and the file has it as an internal mask.
+    where a pixel is valid, and the file has it as an internal mask. With
+    `masked_overviews=False`, the file gets the mask after its overviews, which then
+    have no mask.
     """
     import rasterio
     from rasterio.enums import Resampling
@@ -50,9 +53,11 @@ def write_geotiff(
         ) as dst,
     ):
         dst.write(data)
-        if mask is not None:
+        if mask is not None and masked_overviews:
             dst.write_mask(mask)
         dst.build_overviews([2, 4], Resampling.nearest)
+        if mask is not None and not masked_overviews:
+            dst.write_mask(mask)
 
     return path
 
@@ -75,6 +80,15 @@ def pixel_names(size: int) -> NDArray[np.uint8]:
     """
     y, x = np.indices((size, size))
     return np.stack([x % 256, y % 256, (x * 7 + y * 13) % 256]).astype(np.uint8)
+
+
+def stripes(size: int) -> NDArray[np.bool_]:
+    """Return a mask of `size` by `size` pixels that is `False` on diagonal stripes.
+
+    A pixel is not valid where the sum of its row and its column is a multiple of 5.
+    """
+    y, x = np.indices((size, size))
+    return (x + y) % 5 != 0
 
 
 def masked_quarter() -> tuple[NDArray[np.uint8], NDArray[np.bool_]]:
