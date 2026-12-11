@@ -100,6 +100,26 @@ def test_input_has_the_data_type_and_the_nodata_value_of_the_file(tmp_path):
     assert (image.dtype, image.nodata) == ("uint16", 7)
 
 
+def test_a_source_has_the_length_of_its_bands(tmp_path):
+    path = write_geotiff(tmp_path / "pixel.tif", gradient(3, 128, np.uint8))
+
+    assert len(open_source(path)) == 3
+
+
+def test_indexing_and_unpacking_a_source_give_the_bands_of_its_input(tmp_path):
+    path = write_geotiff(tmp_path / "pixel.tif", gradient(3, 128, np.uint8))
+    source = open_source(path)
+    red, green, blue = source
+
+    colors = [
+        rx.rgb(source[0], source[1], source[2]),
+        rx.rgb(red, green, blue),
+        rx.rgb(*source.input()),
+    ]
+    shaders = {Program(color).compile().to_json() for color in colors}
+    assert len(shaders) == 1
+
+
 def test_the_inputs_of_two_sources_are_two_arrays(tmp_path):
     data = gradient(3, 128, np.uint8)
     first = open_source(write_geotiff(tmp_path / "first.tif", data))
