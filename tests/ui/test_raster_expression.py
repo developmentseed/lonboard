@@ -97,7 +97,7 @@ def open_source(path: Path) -> COGSource:
 
 
 def true_color_layer(source: COGSource, **kwargs: Any) -> RasterLayer:
-    red, green, blue = source.input()
+    red, green, blue = source.to_expr()
     return RasterLayer(source, render_tile=rx.rgb(red, green, blue), **kwargs)
 
 
@@ -214,7 +214,7 @@ def test_expression_of_a_geotiff_draws_its_tiles(page_session, tmp_path):
     data, mask = masked_quarter()
     path = write_geotiff(tmp_path / "masked_quarter.tif", data, mask=mask)
     source = open_source(path)
-    red, _, blue = source.input()
+    red, _, blue = source.to_expr()
     # The bands of the file are 1 outside of the top left quarter.
     layer = RasterLayer(source, render_tile=rx.rgb(red * 200, 0, blue * 80))
     _, canvas = show(page_session, layer)

@@ -55,14 +55,14 @@ class TileArrays:
 
 
 class RasterSource(ABC, Generic[T]):
-    """The data of a raster layer: its tile grid, its tiles, and their input.
+    """The data of a raster layer: its tile grid, its tiles, and their array.
 
     There is a subclass for each kind of data, such as
     [COGSource][lonboard.raster.COGSource]. Give a source and an expression
-    of its input to [RasterLayer][lonboard.RasterLayer].
+    of its bands to [RasterLayer][lonboard.RasterLayer].
 
-    Index or unpack a source to get the parts of its input, such as the bands of a
-    GeoTIFF: `red, green, blue, nir = source`, or `source[3]`. `source.input()` is
+    Index or unpack a source to get the parts of its array, such as the bands of a
+    GeoTIFF: `red, green, blue, nir = source`, or `source[3]`. `source.to_expr()` is
     the whole array.
 
     !!! warning
@@ -82,27 +82,30 @@ class RasterSource(ABC, Generic[T]):
     """The center of the data, in WGS84 degrees."""
 
     @abstractmethod
-    def input(self) -> Expr:
-        """Return the input of an expression that reads the tiles of this source."""
+    def to_expr(self) -> Expr:
+        """Return this source as a raster-expr expression: the whole array of a tile.
+
+        Index or unpack the source to get one part of the array, such as a band.
+        """
 
     def __getitem__(
         self,
         index: SupportsIndex | tuple[SupportsIndex, ...],
         /,
     ) -> Expr:
-        """Return a part of the input of this source, such as one band.
+        """Return a part of the array of this source, such as one band.
 
-        `source[3]` is `source.input()[3]`.
+        `source[3]` is `source.to_expr()[3]`.
         """
-        return self.input()[index]
+        return self.to_expr()[index]
 
     def __iter__(self) -> Iterator[Expr]:
-        """Iterate over the parts of the input of this source, such as its bands."""
-        return iter(self.input())
+        """Iterate over the parts of the array of this source, such as its bands."""
+        return iter(self.to_expr())
 
     def __len__(self) -> int:
-        """Return the count of the parts of the input of this source."""
-        return len(self.input())
+        """Return the count of the parts of the array of this source."""
+        return len(self.to_expr())
 
     @abstractmethod
     async def _fetch_tile(self, x: int, y: int, z: int) -> T:
