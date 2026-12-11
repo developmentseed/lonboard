@@ -116,10 +116,13 @@ class GeoTIFFSource(RasterSource["Tile"]):
     """A GeoTIFF, as a source of a [RasterLayer][lonboard.RasterLayer].
 
     The input of the source is one array with the bands of the GeoTIFF, in the data
-    type of the file. A pixel with the nodata value of the file is not valid, and so
-    is a pixel that the internal mask of the file marks as not valid. An alpha band
-    of the file is one band of the input, as each other band is, and it does not
-    make a pixel not valid.
+    type of the file. A `float64` file is read as `float32`, because the browser has
+    no 64-bit float: the source converts each tile, and the nodata value of the file.
+    A value that `float32` cannot hold becomes an infinity, and a pixel that is not
+    finite is not valid. A pixel with the nodata value of the file is not valid, and
+    so is a pixel that the internal mask of the file marks as not valid. An alpha
+    band of the file is one band of the input, as each other band is, and it does
+    not make a pixel not valid.
 
     The input of each source has a name of its own, so an expression of two sources
     reads two arrays.
@@ -155,9 +158,10 @@ class GeoTIFFSource(RasterSource["Tile"]):
 
         Raises:
             ValueError: If the data type of the GeoTIFF is not one of `int8`,
-                `int16`, `int32`, `uint8`, `uint16`, `uint32` and `float32`. Also if
-                the full-resolution image has an internal mask and an overview has
-                none, or the reverse.
+                `int16`, `int32`, `uint8`, `uint16`, `uint32`, `float32` and
+                `float64`. Also if the file is not pixel-interleaved or
+                band-interleaved, or if the full-resolution image has an internal
+                mask and an overview has none, or the reverse.
 
         """
         from async_geotiff.enums import Interleaving
@@ -165,16 +169,34 @@ class GeoTIFFSource(RasterSource["Tile"]):
 
         self._geotiff = geotiff
         self._dtype = _storage_type(geotiff.dtype)
+
+        # The nodata value of a `float64` file gets the conversion of its pixels, so
+        # that a pixel with the nodata value still equals it. A value that `float32`
+        # cannot hold becomes an infinity for both.
+        self._nodata = geotiff.nodata
+        if self._nodata is not None and geotiff.dtype == np.float64:
+            with np.errstate(over="ignore"):
+                self._nodata = float(np.float32(self._nodata))
+
         self._name = f"geotiff-{next(_SOURCE_NUMBERS)}"
         self._mask_name = f"{self._name}-mask"
 
-        # The bands of a pixel are next to each other in a pixel-interleaved file,
-        # and each band is one plane in a band-separate file.
-        self._dimensions: tuple[Dimension, ...] = (
-            ("y", "x", "band")
-            if geotiff.interleaving == Interleaving.PIXEL
-            else ("band", "y", "x")
-        )
+        self._dimensions: tuple[Dimension, ...]
+        match geotiff.interleaving:
+            # The bands of a pixel are next to each other.
+            case Interleaving.PIXEL:
+                self._dimensions = ("y", "x", "band")
+
+            # Each band is one plane.
+            case Interleaving.BAND:
+                self._dimensions = ("band", "y", "x")
+
+            # An interleaving that Async-GeoTIFF reads in a later version, such as
+            # the tile interleaving of GDAL.
+            case other:
+                raise ValueError(
+                    f"The GeoTIFF has the interleaving {other}, and a source reads only pixel and band interleaving",
+                )
 
         # Overviews are listed finest first, and the grid has the coarsest level
         # first.
@@ -218,7 +240,7 @@ class GeoTIFFSource(RasterSource["Tile"]):
         return rx.input(
             self._name,
             dtype=self._dtype,
-            nodata=self._geotiff.nodata,
+            nodata=self._nodata,
             mask=self._mask_name if self._has_mask else None,
             dims=dims,
         )
@@ -232,9 +254,13 @@ class GeoTIFFSource(RasterSource["Tile"]):
         # Async-GeoTIFF gives the dimensions (band, y, x), as a view of the bytes of
         # the file. This transpose gives the dimensions of the input, which are in
         # the order of those bytes, so the array of a whole tile needs no copy. An
-        # edge tile is clipped to the image, and it is copied to be contiguous.
+        # edge tile is clipped to the image, and it is copied to be contiguous. A
+        # tile of a `float64` file is converted to `float32`, which is a copy too.
         order = [("band", "y", "x").index(name) for name in self._dimensions]
-        data = np.ascontiguousarray(np.transpose(array.data, order))
+        data = np.ascontiguousarray(
+            np.transpose(array.data, order),
+            dtype=self._dtype,
+        )
         axes = tuple(
             array.count if name == "band" else name for name in self._dimensions
         )
@@ -293,16 +319,20 @@ def _require_raster_expr() -> None:
 
 
 def _storage_type(dtype: np.dtype | None) -> StorageType:
-    """Return the storage type of the data type of a GeoTIFF.
+    """Return the storage type that a source gives for the data type of a GeoTIFF.
 
     Raises:
-        ValueError: If the data type is not a storage type.
+        ValueError: If a source does not read the data type.
 
     """
+    # The browser has no 64-bit float, so a source converts each tile to `float32`.
+    if dtype == np.float64:
+        return "float32"
+
     for storage_type in get_args(StorageType):
         if dtype == storage_type:
             return storage_type
 
     raise ValueError(
-        f"The GeoTIFF has the data type {dtype}, and a source reads only {', '.join(get_args(StorageType))}",
+        f"The GeoTIFF has the data type {dtype}, and a source reads only {', '.join(get_args(StorageType))}, and float64 as float32",
     )
