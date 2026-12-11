@@ -1,0 +1,361 @@
+"""A RasterLayer draws an expression of a GeoTIFF, which the browser runs on WebGPU."""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import io
+import math
+from concurrent.futures import ThreadPoolExecutor
+from typing import TYPE_CHECKING, Any, TypeVar
+
+import numpy as np
+import pytest
+import raster_expr as rx
+from async_geotiff import GeoTIFF
+from obstore.store import LocalStore
+from PIL import Image
+from test_utils import setup_map_widget
+
+from lonboard import Map, RasterLayer
+from lonboard.raster import COGSource
+from tests.geotiff_files import gradient, masked_quarter, pixel_names, write_geotiff
+
+if TYPE_CHECKING:
+    from collections.abc import Coroutine
+    from pathlib import Path
+
+    from async_geotiff import Tile
+    from numpy.typing import NDArray
+    from playwright.sync_api import Locator, Page
+
+T = TypeVar("T")
+
+# The test files cover 2.56 degrees from (0, 0) to the south east. At zoom 7, the
+# image is about 466 pixels wide on the map.
+VIEW_STATE = {"longitude": 1.28, "latitude": -1.28, "zoom": 7}
+
+# The distance from the center of the map to the center of a quarter of the image.
+QUARTER_OFFSET_PX = 100
+
+TILE_COLOR = (200, 0, 80)
+
+TILE_COUNT = "(id) => window.__lonboardTileRunners?.get(id)?.tileCount ?? 0"
+
+# Read back the textures of each tile that deck.gl keeps, which are the bytes that
+# the map draws, and return them in base64.
+READ_TEXTURES = """
+(id) => {
+  const base64 = (bytes) => {
+    let text = "";
+    for (const byte of bytes) {
+      text += String.fromCharCode(byte);
+    }
+    return btoa(text);
+  };
+  const tiles = window.__lonboardTileRunners.get(id).readTextures();
+  return tiles.map(({ index, color, valid }) => ({
+    ...index,
+    color: base64(color),
+    valid: base64(valid),
+  }));
+}
+"""
+
+# The side of an image whose last tiles of 64 pixels are 58 pixels, and whose tile
+# of its coarsest level is 63 pixels: no edge tile is a multiple of 4 pixels.
+EDGE_IMAGE_SIZE = 250
+
+# The zoom where one pixel of a test file, 0.01 degrees, is about 58 pixels of the
+# map.
+PIXEL_ZOOM = 12
+
+# Whether the buffer of the parameters of the runner in `window.__removedRunner` is
+# destroyed. A write into a destroyed buffer is a validation error of WebGPU.
+PROGRAM_DESTROYED = """
+async () => {
+  const { device, buffer } = window.__removedRunner.program.values;
+  device.pushErrorScope("validation");
+  device.queue.writeBuffer(buffer, 0, new Uint8Array(4));
+  return (await device.popErrorScope()) !== null;
+}
+"""
+
+
+def run(coroutine: Coroutine[Any, Any, T]) -> T:
+    """Run a coroutine to its end, in a thread of its own.
+
+    The test runs in the event loop of the kernel, where `asyncio.run` cannot run.
+    """
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        return pool.submit(asyncio.run, coroutine).result()
+
+
+def open_source(path: Path) -> COGSource:
+    geotiff = run(GeoTIFF.open(path.name, store=LocalStore(path.parent)))
+    return COGSource(geotiff)
+
+
+def true_color_layer(source: COGSource, **kwargs: Any) -> RasterLayer:
+    red, green, blue = source.to_expr()
+    return RasterLayer(source, render_tile=rx.rgb(red, green, blue), **kwargs)
+
+
+def show(
+    page_session: Page,
+    layer: RasterLayer,
+    view_state: dict[str, float] = VIEW_STATE,
+) -> tuple[Map, Locator]:
+    m = Map(layer, view_state=view_state)
+    # No basemap, so the only thing on the map is the raster tiles
+    m.basemap = None
+    return m, setup_map_widget(page_session, m)
+
+
+def wait_for_tiles(page_session: Page, layer: RasterLayer) -> int:
+    """Wait until the layer keeps tiles and loads none for 1 s, and return the count."""
+    count, quiet_ms = 0, 0
+    for _ in range(240):
+        page_session.wait_for_timeout(250)
+        current = page_session.evaluate(TILE_COUNT, layer.model_id)
+        if current != count:
+            count, quiet_ms = current, 0
+        elif count > 0 and (quiet_ms := quiet_ms + 250) >= 1000:
+            break
+    return count
+
+
+def canvas_image(page_session: Page, canvas: Locator) -> Image.Image:
+    """Return a screenshot of the map."""
+    box = canvas.bounding_box()
+    assert box is not None
+    png = page_session.screenshot(clip=box)
+    return Image.open(io.BytesIO(png)).convert("RGB")
+
+
+def pixel_at(
+    page_session: Page,
+    canvas: Locator,
+    dx: float,
+    dy: float,
+) -> tuple[int, int, int]:
+    """Return the color of the map at `(dx, dy)` pixels from its center."""
+    image = canvas_image(page_session, canvas)
+    pixel = image.getpixel((image.width / 2 + dx, image.height / 2 + dy))
+    assert isinstance(pixel, tuple)
+    r, g, b = pixel
+    return (r, g, b)
+
+
+def color_matches(pixel: tuple[int, ...], expected: tuple[int, ...]) -> bool:
+    return all(abs(a - b) <= 2 for a, b in zip(pixel, expected, strict=True))
+
+
+def offset_on_map(
+    column: float,
+    row: float,
+    view_state: dict[str, float],
+) -> tuple[float, float]:
+    """Return the offset in pixels from the center of the map of a point of a test file.
+
+    A test file has its origin at (0, 0), and pixels of 0.01 degrees.
+    """
+    scale = 512 * 2 ** view_state["zoom"]
+
+    def mercator(latitude: float) -> float:
+        return math.log(math.tan(math.pi / 4 + math.radians(latitude) / 2))
+
+    dx = (column * 0.01 - view_state["longitude"]) / 360 * scale
+    dy = (
+        -(mercator(-row * 0.01) - mercator(view_state["latitude"]))
+        / (2 * math.pi)
+        * scale
+    )
+    return dx, dy
+
+
+def fetch(source: COGSource, x: int, y: int, z: int) -> Tile:
+    return run(source._fetch_tile(x, y, z))
+
+
+def true_color_of_tile(tile: Tile) -> tuple[NDArray[np.uint8], NDArray[np.uint8]]:
+    """Return the true color of a tile and its validity, computed on the CPU."""
+    red, green, blue = tile.array.data
+    alpha = np.full_like(red, 255)
+    rgba = np.stack([red, green, blue, alpha], axis=-1)
+    valid = np.ones(red.shape, dtype=np.uint8)
+    return rgba, valid
+
+
+def check_textures(
+    page_session: Page,
+    layer: RasterLayer,
+    source: COGSource,
+) -> int:
+    """Check that the textures of each tile that the map keeps have the true color.
+
+    Return the number of tiles.
+    """
+    tiles = page_session.evaluate(READ_TEXTURES, layer.model_id)
+    for tile in tiles:
+        rgba, valid = true_color_of_tile(fetch(source, tile["x"], tile["y"], tile["z"]))
+        drawn_valid = np.frombuffer(base64.b64decode(tile["valid"]), np.uint8)
+        drawn_rgba = np.frombuffer(base64.b64decode(tile["color"]), np.uint8)
+        np.testing.assert_array_equal(drawn_valid.reshape(valid.shape), valid)
+        np.testing.assert_array_equal(
+            drawn_rgba.reshape(rgba.shape)[valid == 1],
+            rgba[valid == 1],
+        )
+    return len(tiles)
+
+
+@pytest.mark.usefixtures("solara_test")
+def test_expression_of_a_geotiff_draws_its_tiles(page_session, tmp_path):
+    data, mask = masked_quarter()
+    path = write_geotiff(tmp_path / "masked_quarter.tif", data, mask=mask)
+    source = open_source(path)
+    red, _, blue = source.to_expr()
+    # The bands of the file are 1 outside of the top left quarter.
+    layer = RasterLayer(source, render_tile=rx.rgb(red * 200, 0, blue * 80))
+    _, canvas = show(page_session, layer)
+
+    assert wait_for_tiles(page_session, layer) > 0
+    pixel = pixel_at(page_session, canvas, QUARTER_OFFSET_PX, QUARTER_OFFSET_PX)
+    assert color_matches(pixel, TILE_COLOR), (
+        f"The bottom right quarter is {pixel}, expected {TILE_COLOR}"
+    )
+
+
+@pytest.mark.usefixtures("solara_test")
+@pytest.mark.parametrize("interleave", ["pixel", "band"])
+def test_textures_of_each_tile_have_the_colors_of_the_reference(
+    page_session,
+    tmp_path,
+    interleave,
+):
+    data = gradient(3, 256, np.uint8)
+    path = write_geotiff(tmp_path / "gradient.tif", data, interleave=interleave)
+    source = open_source(path)
+    layer = true_color_layer(source)
+    show(page_session, layer)
+
+    assert wait_for_tiles(page_session, layer) > 0
+    assert check_textures(page_session, layer, source) > 0
+
+
+@pytest.mark.usefixtures("solara_test")
+@pytest.mark.parametrize("interleave", ["pixel", "band"])
+def test_each_pixel_of_an_edge_tile_draws_where_it_is(
+    page_session,
+    tmp_path,
+    interleave,
+):
+    data = pixel_names(EDGE_IMAGE_SIZE)
+    path = write_geotiff(tmp_path / "pixel_names.tif", data, interleave=interleave)
+    source = open_source(path)
+    layer = true_color_layer(source)
+    # The bottom right corner of the image, in its edge tiles.
+    longitude, latitude = 2.455, -2.455
+    view_state = {"longitude": longitude, "latitude": latitude, "zoom": PIXEL_ZOOM}
+    _, canvas = show(page_session, layer, view_state)
+    assert wait_for_tiles(page_session, layer) > 0
+
+    image = canvas_image(page_session, canvas)
+    wrong = []
+    checked = 0
+    for row in range(238, EDGE_IMAGE_SIZE):
+        for column in range(238, EDGE_IMAGE_SIZE):
+            dx, dy = offset_on_map(column + 0.5, row + 0.5, view_state)
+            x, y = image.width / 2 + dx, image.height / 2 + dy
+            if not (0 <= x < image.width and 0 <= y < image.height):
+                continue
+            checked += 1
+            drawn = image.getpixel((x, y))
+            expected = tuple(int(value) for value in data[:, row, column])
+            assert isinstance(drawn, tuple)
+            if not color_matches(drawn, expected):
+                wrong.append(((row, column), drawn, expected))
+
+    assert checked > 50
+    assert wrong == [], wrong[:10]
+
+
+@pytest.mark.usefixtures("solara_test")
+def test_tiles_of_an_expression_are_not_fetched_again_on_rerender(
+    page_session,
+    tmp_path,
+):
+    path = write_geotiff(tmp_path / "gradient.tif", gradient(3, 256, np.uint8))
+    layer = true_color_layer(open_source(path))
+
+    requests = []
+    fetch_tile = layer._fetch_tile
+
+    async def count_and_fetch(x: int, y: int, z: int) -> Tile:
+        requests.append((x, y, z))
+        return await fetch_tile(x=x, y=y, z=z)
+
+    layer._fetch_tile = count_and_fetch
+    show(page_session, layer)
+    assert wait_for_tiles(page_session, layer) > 0
+    loaded = len(requests)
+
+    # Re-renders the map, which must reuse the tiles it already has
+    layer.opacity = 0.5
+    page_session.wait_for_timeout(1500)
+
+    assert len(requests) == loaded
+
+
+@pytest.mark.usefixtures("solara_test")
+def test_a_tile_that_the_map_drops_frees_its_textures(page_session, tmp_path):
+    path = write_geotiff(tmp_path / "gradient.tif", gradient(3, 256, np.uint8))
+    layer = true_color_layer(open_source(path), max_cache_size=4)
+    m, _ = show(page_session, layer)
+    # At zoom 7, the map shows the 16 tiles of the finest level.
+    assert wait_for_tiles(page_session, layer) == 16
+
+    # At zoom 3, the map shows the one tile of the coarsest level. At zoom 6 it
+    # loads the 4 tiles of the middle level, and then drops the 16 tiles of the
+    # finest level, which it does not show.
+    m.set_view_state(zoom=3)
+    page_session.wait_for_timeout(2000)
+    m.set_view_state(zoom=6)
+    page_session.wait_for_timeout(3000)
+
+    assert page_session.evaluate(TILE_COUNT, layer.model_id) <= 5
+
+
+@pytest.mark.usefixtures("solara_test")
+def test_a_layer_that_leaves_the_map_destroys_its_program(page_session, tmp_path):
+    path = write_geotiff(tmp_path / "gradient.tif", gradient(3, 256, np.uint8))
+    layer = true_color_layer(open_source(path))
+    m, _ = show(page_session, layer)
+    assert wait_for_tiles(page_session, layer) > 0
+    page_session.evaluate(
+        "(id) => { window.__removedRunner = window.__lonboardTileRunners.get(id); }",
+        layer.model_id,
+    )
+    assert not page_session.evaluate(PROGRAM_DESTROYED)
+
+    m.layers = ()
+    page_session.wait_for_timeout(2000)
+
+    assert page_session.evaluate(PROGRAM_DESTROYED)
+
+
+@pytest.mark.usefixtures("solara_test")
+def test_a_layer_that_leaves_the_map_frees_its_tiles(page_session, tmp_path):
+    path = write_geotiff(tmp_path / "gradient.tif", gradient(3, 256, np.uint8))
+    layer = true_color_layer(open_source(path))
+    m, _ = show(page_session, layer)
+    assert wait_for_tiles(page_session, layer) > 0
+    page_session.evaluate(
+        "(id) => { window.__removedRunner = window.__lonboardTileRunners.get(id); }",
+        layer.model_id,
+    )
+
+    m.layers = ()
+    page_session.wait_for_timeout(2000)
+
+    assert page_session.evaluate("() => window.__removedRunner.tileCount") == 0

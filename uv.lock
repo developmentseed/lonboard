@@ -2339,6 +2339,9 @@ geotiff = [
 movingpandas = [
     { name = "movingpandas" },
 ]
+raster = [
+    { name = "raster-expr" },
+]
 
 [package.dev-dependencies]
 dev = [
@@ -2366,6 +2369,7 @@ dev = [
     { name = "pyogrio" },
     { name = "pytest" },
     { name = "pytest-ipywidgets" },
+    { name = "raster-expr" },
     { name = "rasterio" },
     { name = "ruff" },
     { name = "sidecar" },
@@ -2410,12 +2414,13 @@ requires-dist = [
     { name = "pyarrow", marker = "extra == 'geopandas'", specifier = ">=16" },
     { name = "pyogrio", marker = "extra == 'cli'", specifier = ">=0.8" },
     { name = "pyproj", specifier = ">=3.3" },
+    { name = "raster-expr", marker = "extra == 'raster'", specifier = ">=0.1.0a3" },
     { name = "shapely", marker = "extra == 'cli'", specifier = ">=2" },
     { name = "shapely", marker = "extra == 'geopandas'", specifier = ">=2" },
     { name = "traitlets", specifier = ">=5.7.1" },
     { name = "typing-extensions", specifier = ">=4.12.0" },
 ]
-provides-extras = ["cli", "geopandas", "movingpandas", "geotiff"]
+provides-extras = ["cli", "geopandas", "movingpandas", "geotiff", "raster"]
 
 [package.metadata.requires-dev]
 dev = [
@@ -2443,6 +2448,7 @@ dev = [
     { name = "pyogrio", specifier = ">=0.9.0" },
     { name = "pytest", specifier = ">=8.3.4" },
     { name = "pytest-ipywidgets", specifier = ">=1.54.0" },
+    { name = "raster-expr", specifier = ">=0.1.0a3" },
     { name = "rasterio", specifier = ">=1.4.3" },
     { name = "ruff", specifier = ">=0.16.0" },
     { name = "sidecar", specifier = ">=0.7.0" },
@@ -4370,6 +4376,36 @@ wheels = [
     { url = "https://files.pythonhosted.org/packages/49/0e/3f0d0d335c6b3abb9b7b723776d0b21fa7f3a6c819a0db6097059aada160/pyzmq-27.1.0-pp311-pypy311_pp73-manylinux_2_26_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:53b40f8ae006f2734ee7608d59ed661419f087521edbfc2149c3932e9c14808c", size = 567747, upload-time = "2025-09-08T23:09:52.698Z" },
     { url = "https://files.pythonhosted.org/packages/a1/cf/f2b3784d536250ffd4be70e049f3b60981235d70c6e8ce7e3ef21e1adb25/pyzmq-27.1.0-pp311-pypy311_pp73-manylinux_2_26_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:f605d884e7c8be8fe1aa94e0a783bf3f591b84c24e4bc4f3e7564c82ac25e271", size = 747371, upload-time = "2025-09-08T23:09:54.563Z" },
     { url = "https://files.pythonhosted.org/packages/01/1b/5dbe84eefc86f48473947e2f41711aded97eecef1231f4558f1f02713c12/pyzmq-27.1.0-pp311-pypy311_pp73-win_amd64.whl", hash = "sha256:c9f7f6e13dff2e44a6afeaf2cf54cee5929ad64afaf4d40b50f93c58fc687355", size = 544862, upload-time = "2025-09-08T23:09:56.509Z" },
+]
+
+[[package]]
+name = "raster-expr"
+version = "0.1.0a3"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/11/c6/0c62c988104c47b49736ad692025365fa3da052a7cb7ad8337288ee43e33/raster_expr-0.1.0a3.tar.gz", hash = "sha256:9ecabe61bcfc08b692ca3d9a381f4e0e989f2486efbbc96b8100b7dc88b51041", size = 411341, upload-time = "2026-12-10T20:35:28.841Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/49/39/680135f3d497a52f12a981c9a2971c2fbcc89f74be364296132b2976cab1/raster_expr-0.1.0a3-cp311-abi3-macosx_10_12_x86_64.whl", hash = "sha256:a99bc01c9534789ea8ab102ac69f1b61a33531f54a3693bca98dbe8c93d1cb0f", size = 495732, upload-time = "2026-12-10T20:34:56.174Z" },
+    { url = "https://files.pythonhosted.org/packages/9d/d6/4df3aba080c3bfb91b6649dfbc2bd1f2a2a203c528d924fc95dd59038549/raster_expr-0.1.0a3-cp311-abi3-macosx_11_0_arm64.whl", hash = "sha256:483caee6ac962cde75a3545603fcc96d7260155f49c40dcc1b02a54ab24cf6b2", size = 488366, upload-time = "2026-12-10T20:34:57.832Z" },
+    { url = "https://files.pythonhosted.org/packages/b4/a3/9cc58f43725e7251ade6ffaae4e8e6ef16f753c430858e35d26d99cae8eb/raster_expr-0.1.0a3-cp311-abi3-manylinux_2_28_aarch64.whl", hash = "sha256:908065fda9610b89a46693ae020bfdc968cd21a3ad31c13f564d88f0df0abb92", size = 515802, upload-time = "2026-12-10T20:34:59.492Z" },
+    { url = "https://files.pythonhosted.org/packages/2c/c7/3e72d2c1cbd3ba6444d49dfb7804b7a2658a69a883c167a989ff3d4ef070/raster_expr-0.1.0a3-cp311-abi3-manylinux_2_28_x86_64.whl", hash = "sha256:f44972a37dc55b75360e57da2198de54f4b0a678325a7ea73b07dd230a3bdadc", size = 513386, upload-time = "2026-12-10T20:35:00.856Z" },
+    { url = "https://files.pythonhosted.org/packages/db/b7/491a103527fe3c1dfab8c4bcfb3ec8dc0fb13908f7c06c975adc30c18435/raster_expr-0.1.0a3-cp311-abi3-musllinux_1_2_aarch64.whl", hash = "sha256:be350a624b131a469f4588339f991d8afb36e8da32034dee7283b0b7adfac53c", size = 693473, upload-time = "2026-12-10T20:35:02.442Z" },
+    { url = "https://files.pythonhosted.org/packages/04/5a/48f26ad9f2cb471bcde8f7b9421fd82c449ecf962d984906b63dda844e76/raster_expr-0.1.0a3-cp311-abi3-musllinux_1_2_x86_64.whl", hash = "sha256:a5a3b84f9b5030a711a9ac9089548ff09a545d2a360ef3e0eaded2c50324672b", size = 724646, upload-time = "2026-12-10T20:35:03.942Z" },
+    { url = "https://files.pythonhosted.org/packages/bf/84/0268f2a53e4bf6fc10ef766e0898f51a2b887c6f562829418166130d52aa/raster_expr-0.1.0a3-cp311-abi3-win_amd64.whl", hash = "sha256:bfee6c13c30145920eeb992682ae37e2b837f2d5ac95aa73b6f4423de328dec9", size = 402344, upload-time = "2026-12-10T20:35:05.368Z" },
+    { url = "https://files.pythonhosted.org/packages/c7/7a/615c3c4aa817685e2b9ff986f5b9ee487175b9efc8853da390c44efe85fd/raster_expr-0.1.0a3-cp314-cp314-pyemscripten_2026_0_wasm32.whl", hash = "sha256:e6f53f22543d5a46d6582120d2887cdeb6b65636d8c84244e300c4f75eb8ced7", size = 248512, upload-time = "2026-12-10T20:35:06.633Z" },
+    { url = "https://files.pythonhosted.org/packages/2d/f6/4106734fa12b8d0fe848ae46a4ddcf5bd025fd5cb82d2d530449cec574ba/raster_expr-0.1.0a3-cp314-cp314t-macosx_10_12_x86_64.whl", hash = "sha256:fd8daa9857f094b1923012a4301b1fef189fe21b441b332e53585fac5522d155", size = 498124, upload-time = "2026-12-10T20:35:07.893Z" },
+    { url = "https://files.pythonhosted.org/packages/90/af/2b627cfab2975362841e1b57be565a7f4b7233e9ab2d45a8f0528bcb5332/raster_expr-0.1.0a3-cp314-cp314t-macosx_11_0_arm64.whl", hash = "sha256:aba60d1086086b183b213276a4f2dbf0974f2691c7aea477a8b262a7150006c0", size = 484078, upload-time = "2026-12-10T20:35:09.187Z" },
+    { url = "https://files.pythonhosted.org/packages/68/2b/32da8681861e61b567e947d9c6869fbedf4e100da5758b00d2dd81e03abc/raster_expr-0.1.0a3-cp314-cp314t-manylinux_2_28_aarch64.whl", hash = "sha256:2ce033c08ed88ba658283506aeee833fb7e633bf48ba8b09de5bd4b9600c9c3e", size = 514495, upload-time = "2026-12-10T20:35:10.98Z" },
+    { url = "https://files.pythonhosted.org/packages/20/cd/0c27a98b036575d2b7fcc87bfeb6d1702ac13ff5dcd5f70d296fb09425da/raster_expr-0.1.0a3-cp314-cp314t-manylinux_2_28_x86_64.whl", hash = "sha256:e2df8801655954d8999c158682f8db0b41040b74856889d4e3b1ad0bd52a5673", size = 512681, upload-time = "2026-12-10T20:35:12.283Z" },
+    { url = "https://files.pythonhosted.org/packages/28/0f/6d7d86c8de51ed21784e03e6fe737912797b3581457aa3a43fec4f0172d1/raster_expr-0.1.0a3-cp314-cp314t-musllinux_1_2_aarch64.whl", hash = "sha256:cde1a1332af12f4a91d31b24265f70336f397f52f0749cec40f7be8e67f32062", size = 692472, upload-time = "2026-12-10T20:35:13.668Z" },
+    { url = "https://files.pythonhosted.org/packages/cc/4d/9c2c939db7d4787e2e87c17d22a20441ec669edd7101ce14214e949ffbfa/raster_expr-0.1.0a3-cp314-cp314t-musllinux_1_2_x86_64.whl", hash = "sha256:5f09e32523bbff769b66fd00b0e2a6117d1ba8e995f9398c1d3e369580e7a9db", size = 724060, upload-time = "2026-12-10T20:35:15.33Z" },
+    { url = "https://files.pythonhosted.org/packages/71/3b/9122aaa62d6b2fbb6e6e1a4c7141f0ee2b15f6c24729e893c32cee7c19ca/raster_expr-0.1.0a3-cp314-cp314t-win_amd64.whl", hash = "sha256:5634a94dfbf515086ceea8b71b82028de6f1442b10535c5a294e3ef9ae1743e5", size = 396891, upload-time = "2026-12-10T20:35:16.791Z" },
+    { url = "https://files.pythonhosted.org/packages/b8/11/5ade982105d54ce90539b0acffbd3cde2c77a1b22761319f021c0dc4827b/raster_expr-0.1.0a3-cp315-abi3.abi3t-macosx_10_12_x86_64.whl", hash = "sha256:2020c8f6ce1c6afdc4a1d9801848cdaff35efaf82c3d261e1a88f807ae0e6d6a", size = 516006, upload-time = "2026-12-10T20:35:18.309Z" },
+    { url = "https://files.pythonhosted.org/packages/5b/99/a339260184ed5443ccd141932aead6da3fe2bcace4d00cb9e5e279b33935/raster_expr-0.1.0a3-cp315-abi3.abi3t-macosx_11_0_arm64.whl", hash = "sha256:2064c8a4e5cdf714dcf9c7b67312388cf18f320d8d13cfb3a216e756e472d6b5", size = 498201, upload-time = "2026-12-10T20:35:19.645Z" },
+    { url = "https://files.pythonhosted.org/packages/6b/ae/da1439004ace91e5e402503b35a743137cf49f63021dba38cccf4e9a71a8/raster_expr-0.1.0a3-cp315-abi3.abi3t-manylinux_2_28_aarch64.whl", hash = "sha256:2d295815a49cbee95e57fa37c467074e2cf4932ebef5cc15a595dcd3fdc20ab1", size = 529766, upload-time = "2026-12-10T20:35:21.165Z" },
+    { url = "https://files.pythonhosted.org/packages/32/05/114f36d552e48356c734518b834185adaab553f830984f03a56becf4b4bd/raster_expr-0.1.0a3-cp315-abi3.abi3t-manylinux_2_28_x86_64.whl", hash = "sha256:c49030724deedab4bd1b7da781390a29303b64f798f4115baa29d9467b6ab32b", size = 529606, upload-time = "2026-12-10T20:35:23.152Z" },
+    { url = "https://files.pythonhosted.org/packages/fa/bf/dc7281779ed6e3b2fbe070965f433de041e8584f6a50bcdb22421d48b75b/raster_expr-0.1.0a3-cp315-abi3.abi3t-musllinux_1_2_aarch64.whl", hash = "sha256:5458fb71ecd2420d9facdaae53774cf5a72d8440a05d46865e990231551f2979", size = 709424, upload-time = "2026-12-10T20:35:24.517Z" },
+    { url = "https://files.pythonhosted.org/packages/5d/ff/84c5d1003cb25b2e51eb9cb306f6764e39ca33e39d75ccad2b83ceea4b12/raster_expr-0.1.0a3-cp315-abi3.abi3t-musllinux_1_2_x86_64.whl", hash = "sha256:d4b3b2fc68649912c33a949909f29bf846655120e71eace1bbb8ea73e874867e", size = 740613, upload-time = "2026-12-10T20:35:26.155Z" },
+    { url = "https://files.pythonhosted.org/packages/55/d4/2488c4d7e9f7b8a354766e6513596c40d7a8d47e952b9cef7aa57d90e916/raster_expr-0.1.0a3-cp315-abi3.abi3t-win_amd64.whl", hash = "sha256:f75a64463619689c3415bdabe7c9138920318edd99bb0e449658bfb49e7261ca", size = 422576, upload-time = "2026-12-10T20:35:27.545Z" },
 ]
 
 [[package]]
