@@ -197,6 +197,9 @@ ignore = [
     "T201",   # `print` found
     "UP",
 ]
+"examples/raster-titiler.ipynb" = [
+    "SLF001", # The example makes its layer with the private `RasterLayer._from_tiles`
+]
 "jupyterlite/*" = [
     "S108", # /tmp is deliberate: the working directory, /drive, syncs into the visitor's browser storage
     "S113", # Probable use of `requests` call without timeout
