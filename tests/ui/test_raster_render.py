@@ -101,6 +101,34 @@ SLOW_READ_BACK = """
 }
 """
 
+# Hold the end of each read back that starts while `window.__holdReadBack` is true,
+# until `window.__releaseReadBacks()`, which returns their count. The map of the
+# buffer runs at once, so a released read back ends in microtasks.
+HOLD_READ_BACK = """
+() => {
+  const mapAsync = GPUBuffer.prototype.mapAsync;
+  const held = [];
+  window.__holdReadBack = false;
+  window.__heldReadBacks = () => held.length;
+  window.__releaseReadBacks = () => {
+    const released = held.splice(0);
+    for (const release of released) {
+      release();
+    }
+    return released.length;
+  };
+  GPUBuffer.prototype.mapAsync = function (...args) {
+    const mapped = mapAsync.apply(this, args);
+    if (!window.__holdReadBack) {
+      return mapped;
+    }
+    return new Promise((resolve, reject) => {
+      held.push(() => mapped.then(resolve, reject));
+    });
+  };
+}
+"""
+
 # Make the next pipeline of the page wait 3 s after `window.__slowPipeline` is set:
 # the runtime waits for the error scope of a pipeline, and no run of a tile comes
 # between.
@@ -463,6 +491,45 @@ def test_a_shader_that_reads_other_arrays_loads_the_tiles_again(page_session, tm
     assert len(requests) - requested == tiles
     assert not page_session.evaluate(SAME_RUNNER, layer.model_id)
     assert check_colors(page_session, layer, source, permuted_color) == tiles
+
+
+@pytest.mark.usefixtures("solara_test")
+def test_a_tile_of_a_runner_that_the_layer_dropped_shows_no_error(
+    page_session,
+    tmp_path,
+):
+    page_session.evaluate(HOLD_READ_BACK)
+    path = write_geotiff(tmp_path / "gradient.tif", gradient(3, 256, np.uint8))
+    source = TwoArraySource(open_source(path)._geotiff)
+    red, green, blue = source
+    layer = RasterLayer(source, render=rx.rgb(red, green, blue))
+
+    # The first tiles wait at the end of their read back.
+    page_session.evaluate("() => { window.__holdReadBack = true; }")
+    show(page_session, layer)
+    page_session.wait_for_function("() => window.__heldReadBacks() > 0")
+    page_session.wait_for_timeout(500)
+    page_session.evaluate("() => { window.__holdReadBack = false; }")
+
+    # Their loads end when the layer destroys their runner, before deck.gl aborts
+    # them, so each one throws the error of a destroyed runner.
+    page_session.evaluate(
+        """(id) => {
+          const runner = window.__lonboardTileRunners.get(id);
+          const destroy = runner.destroy.bind(runner);
+          runner.destroy = () => {
+            destroy();
+            window.__released = window.__releaseReadBacks();
+          };
+        }""",
+        layer.model_id,
+    )
+    copy_red, copy_green, copy_blue = source.copy()
+    layer.render = rx.rgb(copy_blue, copy_red, copy_green)
+    wait_for_tiles(page_session, layer)
+
+    assert page_session.evaluate("() => window.__released") > 0
+    assert layer._error_output.outputs == ()
 
 
 def threshold_colors(
