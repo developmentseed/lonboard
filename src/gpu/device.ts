@@ -11,11 +11,15 @@ export class WebGpuUnavailableError extends Error {
 /** The time before the second request for an adapter, in ms. */
 const ADAPTER_RETRY_MS = 1000;
 
-/** The device of the page, requested at the first call of `gpuDevice`. */
+/**
+ * The device of this copy of the module, requested at the first call of
+ * `gpuDevice`. Each map loads a copy of the bundle, so each map has a device of
+ * its own.
+ */
 let device: Promise<GPUDevice> | null = null;
 
 /**
- * Return the WebGPU device of the page, which each raster layer shares.
+ * Return the WebGPU device that the raster layers of one map share.
  *
  * The first call requests the device. The promise rejects with a
  * {@link WebGpuUnavailableError} for a page with no WebGPU device.
