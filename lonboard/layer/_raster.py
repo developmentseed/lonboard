@@ -22,7 +22,7 @@ import lonboard.traits as t
 from lonboard._geoarrow.ops import Bbox, WeightedCentroid
 from lonboard.layer._base import BaseLayer
 from lonboard.raster import EncodedImage, RasterSource
-from lonboard.raster._source import TileArrays, _require_raster_expr
+from lonboard.raster._source._base import TileArrays, _require_raster_expr
 from lonboard.traits import ProjectionTrait, TileMatrixSetTrait
 
 if TYPE_CHECKING:
@@ -293,7 +293,7 @@ class RasterLayer(BaseLayer, Generic[T]):
 
         geotiff = await GeoTIFF.open(path, store=store)
         naip = GeoTIFFSource(geotiff)
-        red, green, blue, nir = naip.input()
+        red, green, blue, nir = naip
         layer = RasterLayer(naip, render_tile=rx.rgb(nir, red, green))
         m = Map(layer)
         ```
@@ -303,8 +303,8 @@ class RasterLayer(BaseLayer, Generic[T]):
                 [GeoTIFFSource][lonboard.raster.GeoTIFFSource].
 
         Keyword Args:
-            render_tile: The color of each pixel: an expression of `source.input()`
-                that ends in `rx.rgb` or `rx.rgba` of
+            render_tile: The color of each pixel: an expression of the bands of
+                `source` that ends in `rx.rgb` or `rx.rgba` of
                 [raster-expr](https://pypi.org/project/raster-expr/).
             kwargs: Other attributes of the layer, such as `opacity`.
 
