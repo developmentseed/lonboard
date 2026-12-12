@@ -10,10 +10,13 @@
  *   outside of one, so the page's styles would override ours.
  * - The theme is inlined into the utilities that use it. Otherwise its
  *   variables are defined on `:root`, where they can clash with the page's.
- * - Only `src/` is scanned for class names.
+ * - Only `src/` is scanned for class names, and the theme of each HeroUI
+ *   component that has its styles. HeroUI makes the class names of a component
+ *   when it renders, so they are only in the files of its theme.
  */
 @import "tailwindcss/theme.css" theme(inline);
 @source "./";
+@source "../node_modules/@heroui/theme/dist/components/button.js";
 @plugin "./hero.ts";
 @custom-variant dark (&:is(.dark *));
 
