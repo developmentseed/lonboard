@@ -8,11 +8,12 @@ from typing import IO, TYPE_CHECKING, Any, TextIO, overload
 import ipywidgets
 import numpy as np
 import traitlets
-from ipywidgets import CallbackDispatcher, VBox
+from ipywidgets import CallbackDispatcher
 from traitlets.traitlets import Instance, TraitError, default, observe, validate
 
 import lonboard.traits as t
 from lonboard._base import BaseAnyWidget
+from lonboard._exception_display import ErrorOutput
 from lonboard._html_export import map_to_html
 from lonboard._viewport import compute_view
 from lonboard.basemap import MaplibreBasemap
@@ -115,24 +116,6 @@ class Map(BaseAnyWidget):
         self.on_msg(_handle_anywidget_dispatch)
         self.layout.height = "100%"
         self.layout.width = "100%"
-
-    def _repr_mimebundle_(self, **kwargs: Any) -> tuple[dict, dict] | None:
-        # Insert a display Output after the map for rendering exceptions from callbacks
-        # and from JS code
-        layer_error_outputs = [layer._error_output for layer in self.layers]  # noqa: SLF001
-        control_error_outputs = [control._error_output for control in self.controls]  # noqa: SLF001
-        error_vbox = VBox(
-            [self._error_output, *layer_error_outputs, *control_error_outputs],
-            layout={"max_height": "200px", "overflow": "auto", "flex": "0 0 auto"},
-        )
-        # In an output that has a height of its own, such as a sidecar, the map fills
-        # the height that the errors leave. A map that is taller than the output
-        # overflows this box, so that the output scrolls or grows.
-        container = VBox(
-            [self, error_vbox],
-            layout={"height": "100%", "overflow": "visible"},
-        )
-        return container._repr_mimebundle_(**kwargs)
 
     def on_click(
         self,
@@ -258,6 +241,29 @@ class Map(BaseAnyWidget):
 
     See [`lonboard.controls`][] for available controls.
     """
+
+    _error_outputs = t.VariableLengthTuple(Instance(ErrorOutput)).tag(
+        **ipywidgets.widget_serialization,
+    )
+    """The outputs that Python writes the errors of the map into.
+
+    The map has one, and each layer and each control has one. The map shows their text
+    over itself, so that an error does not change the size of the map.
+    """
+
+    @default("_error_outputs")
+    def _default_error_outputs(self) -> tuple[ErrorOutput, ...]:
+        outputs = (
+            self._error_output,
+            *(layer._error_output for layer in self.layers),  # noqa: SLF001
+            *(control._error_output for control in self.controls),  # noqa: SLF001
+        )
+        # A layer can be on the map two times, and the map shows its errors one time.
+        return tuple(dict.fromkeys(outputs))
+
+    @observe("layers", "controls")
+    def _update_error_outputs(self, change: dict[str, Any]) -> None:  # noqa: ARG002
+        self._error_outputs = self._default_error_outputs()
 
     view: Instance[BaseView | None] = Instance(BaseView, allow_none=True).tag(
         # Note, we use upstream `Instance`, so we pass sync=True still

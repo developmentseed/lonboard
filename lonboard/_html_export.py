@@ -60,15 +60,21 @@ def map_to_html(
         try:
             with m.hold_trait_notifications():
                 m.height = "100%"
+                # Necessary to pass the state of _this_ specific map. Otherwise, the
+                # state of all known widgets will be included, ballooning the file size.
+                state = dependency_state((m), drop_defaults=False)
+                # The export shows no errors. Their text can have the paths of the
+                # files on the computer that made the export.
+                for output in m._error_outputs:  # noqa: SLF001
+                    state[output.model_id]["state"]["outputs"] = []
+
                 embed_minimal_html(
                     fp,
                     views=[m],
                     title=title or "Lonboard export",
                     template=_HTML_TEMPLATE,
                     drop_defaults=False,
-                    # Necessary to pass the state of _this_ specific map. Otherwise, the
-                    # state of all known widgets will be included, ballooning the file size.
-                    state=dependency_state((m), drop_defaults=False),
+                    state=state,
                 )
         finally:
             # If the map had a height before the HTML was generated, reset it.

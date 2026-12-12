@@ -272,3 +272,42 @@ def test_layers_that_cannot_be_picked_do_not_count_towards_picking_limit(trait: 
     with warnings.catch_warnings():
         warnings.simplefilter("error")
         Map(layers)
+
+
+def test_error_outputs_are_those_of_the_map_its_layers_and_its_controls():
+    layer = point_layer(1)
+    m = Map(layer)
+    expected = (
+        m._error_output,
+        layer._error_output,
+        *(control._error_output for control in m.controls),
+    )
+    assert m._error_outputs == expected
+
+
+def test_error_outputs_follow_a_new_layer():
+    m = Map([])
+    layer = point_layer(1)
+    m.add_layer(layer)
+    assert layer._error_output in m._error_outputs
+
+
+def test_error_outputs_have_the_output_of_a_layer_one_time():
+    layer = point_layer(1)
+    m = Map([layer, layer])
+    assert m._error_outputs.count(layer._error_output) == 1
+
+
+def test_export_has_no_text_of_an_error():
+    layer = point_layer(1)
+    m = Map(layer)
+    layer._error_output.append_stderr("Tile 12/1206/1539 did not load.")
+    assert "did not load" not in m.to_html()
+
+
+def test_export_leaves_the_errors_on_the_map():
+    layer = point_layer(1)
+    m = Map(layer)
+    layer._error_output.append_stderr("Tile 12/1206/1539 did not load.")
+    m.to_html()
+    assert len(layer._error_output.outputs) == 1
