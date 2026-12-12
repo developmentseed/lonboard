@@ -110,6 +110,11 @@ class Map(BaseAnyWidget):
                 if coord is not None:
                     self._click_handlers(tuple(coord))
 
+        # A dict view_state is validated against the type of `view`, and traitlets
+        # assigns keyword arguments in order, so set `view` first.
+        if "view" in kwargs:
+            kwargs = {"view": kwargs.pop("view"), **kwargs}
+
         super().__init__(layers=layers, **kwargs)
         self._click_handlers = CallbackDispatcher()
         self.on_msg(_handle_anywidget_dispatch)
