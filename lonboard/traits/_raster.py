@@ -135,7 +135,8 @@ class RasterRenderTrait(FixedErrorTraitType):
 
     - For a layer of a source, a color of `rx.rgb` or `rx.rgba` of raster-expr that
       reads only the arrays of the source.
-    - For a layer of `from_geotiff` or `from_pmtiles`, a callback that renders a tile.
+    - For a layer of `from_geotiff`, `from_pmtiles` or `from_xarray`, a callback that
+      renders a tile.
 
     The trait parses each value one time, with the layer, and keeps the result on the
     layer as `_drawing`. The observer of `render` sends it to the browser. traitlets
@@ -145,7 +146,8 @@ class RasterRenderTrait(FixedErrorTraitType):
 
     def validate(self, obj: RasterLayer, value: Any) -> Any:
         match obj._source:
-            # A layer of `from_geotiff` or `from_pmtiles` draws the images of a callback.
+            # A layer of `from_geotiff`, `from_pmtiles` or `from_xarray` draws the images
+            # of a callback.
             case None:
                 drawing = self._parse_callback(obj, value)
             # A layer of a source draws an expression of the arrays of the source.
