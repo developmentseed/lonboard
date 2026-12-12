@@ -493,8 +493,8 @@ export class RasterModel extends BaseLayerModel {
   }
 
   /**
-   * Send the text of an error to Python, which shows it under the map. Each
-   * text goes one time, and not one time for each tile.
+   * Send the text of an error to Python, and the map shows it. Each text goes
+   * one time, and not one time for each tile.
    */
   protected reportError(error: unknown): void {
     // The text of a missing WebGPU names its cause, and the name of its class
@@ -632,7 +632,7 @@ export class RasterModel extends BaseLayerModel {
   }
 
   /**
-   * Load no new tile after the WebGPU device is lost, and say so under the map.
+   * Load no new tile after the WebGPU device is lost, and say so on the map.
    * The tiles on the map stay, because their textures are on the device of
    * deck.gl. A new view of the map makes a new runner on a new device.
    */

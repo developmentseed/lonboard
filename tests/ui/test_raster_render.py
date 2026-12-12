@@ -693,7 +693,7 @@ def refused_shader(layer: RasterLayer) -> str:
 
 
 def error_count(layer: RasterLayer, text: str) -> int:
-    """Return the count of the texts under the map of a layer that have `text`."""
+    """Return the count of the texts on the map of a layer that have `text`."""
     return sum(text in output["text"] for output in layer._error_output.outputs)
 
 

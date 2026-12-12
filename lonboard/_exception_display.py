@@ -11,7 +11,9 @@ class OutputProxy:
         self._is_stderr = is_stderr
 
     def write(self, text: str) -> int:
-        if text:
+        # Each write is a message of its own, so the line break that `print` writes
+        # after its text would be a message with no text.
+        if text.strip():
             if self._is_stderr:
                 self._output.append_stderr(text)
             else:
@@ -30,8 +32,7 @@ class ErrorOutput(Output):
     def __init__(self, *, name: str | None = None) -> None:
         self.name = name
 
-        # With no margin, an empty output takes no height under the map.
-        super().__init__(layout={"margin": "0"})
+        super().__init__()
 
     def _prepare_text(self, text: str) -> str:
         if self.name is not None:

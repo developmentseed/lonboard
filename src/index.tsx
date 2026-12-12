@@ -12,6 +12,7 @@ import throttle from "lodash.throttle";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { v4 as uuidv4 } from "uuid";
 
+import ErrorOverlay from "./error-overlay/index.js";
 import {
   useBasemapState,
   useControlsState,
@@ -148,6 +149,7 @@ function App() {
   const [childLayerIds] = useModelState<string[]>("layers");
   const [viewIds] = useModelState<string | string[] | null>("view");
   const [controlsIds] = useModelState<string[]>("controls");
+  const [errorOutputIds] = useModelState<string[]>("_error_outputs");
   // eslint-disable-next-line @typescript-eslint/no-unused-vars
   const [_selectedBounds, setSelectedBounds] = useModelState<number[] | null>(
     "selected_bounds",
@@ -363,6 +365,10 @@ function App() {
               />
             )
           )}
+          <ErrorOverlay
+            outputIds={errorOutputIds}
+            widgetManager={model.widget_manager as IWidgetManager}
+          />
         </div>
       </div>
     </div>
