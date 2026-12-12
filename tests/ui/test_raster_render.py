@@ -30,7 +30,7 @@ from test_utils import setup_map_widget
 
 from lonboard import Map, RasterLayer
 from lonboard._geoarrow.ops import Bbox
-from lonboard.raster import COGSource, EncodedImage
+from lonboard.raster import COGSource, EncodedImage, TileMatrixSetAdaptor
 from lonboard.raster._source._base import TileArray, TileArrays
 from tests.geotiff_files import gradient, write_geotiff
 
@@ -811,8 +811,7 @@ def test_a_new_callback_draws_its_images_in_a_tile_matrix_set(page_session):
         return None
 
     layer = RasterLayer._from_tiles(
-        _tile_matrix_set=morecantile.tms.get("WebMercatorQuad"),
-        _crs="EPSG:3857",
+        _tileset=TileMatrixSetAdaptor(morecantile.tms.get("WebMercatorQuad")),
         _fetch_tile=fetch_tile,
         _render_tile=image_of(OLD_COLOR),
         _bounds=Bbox(-180, -85, 180, 85),

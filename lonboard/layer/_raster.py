@@ -25,10 +25,17 @@ import lonboard.traits as t
 from lonboard._geoarrow.ops import Bbox, WeightedCentroid
 from lonboard._version import __version__
 from lonboard.layer._base import BaseLayer
-from lonboard.raster import EncodedImage, ParameterWidget, RasterSource
+from lonboard.raster import (
+    AffineLevel,
+    AffineTileset,
+    EncodedImage,
+    ParameterWidget,
+    RasterSource,
+    RasterTileset,
+)
 from lonboard.raster._drawing import Callback, Expression
 from lonboard.raster._source import TileArrays, _require_raster_expr
-from lonboard.traits import ProjectionTrait, RasterRenderTrait, TileMatrixSetTrait
+from lonboard.traits import ProjectionTrait, RasterRenderTrait, RasterTilesetTrait
 
 if TYPE_CHECKING:
     import sys
@@ -36,7 +43,6 @@ if TYPE_CHECKING:
 
     from async_geotiff import GeoTIFF, Overview, Tile
     from async_pmtiles import PMTilesReader
-    from morecantile import TileMatrixSet
     from numpy.typing import NDArray
     from pyproj import CRS
     from raster_expr import Color, Parameter
@@ -388,8 +394,8 @@ class RasterLayer(BaseLayer, Generic[T]):
             center=source._center,
         )
         super().__init__(
-            _tile_matrix_set=source._tile_matrix_set,
-            _crs=source._crs,
+            _tileset=source._tileset,
+            _crs=source._tileset.crs,
             render=render,
             **kwargs,
         )  # type: ignore
@@ -398,25 +404,31 @@ class RasterLayer(BaseLayer, Generic[T]):
     @staticmethod
     def _from_tiles(
         *,
-        _tile_matrix_set: TileMatrixSet | None,
-        _crs: CRS,
+        _tileset: RasterTileset | None,
         _fetch_tile: FetchTile[T],
         _render_tile: RenderTile[T],
         _bounds: Bbox | None = None,
         _center: tuple[float, float] | None = None,
+        _crs: CRS | None = None,
         **kwargs: Unpack[RasterLayerKwargs],
     ) -> RasterLayer[T]:
         """Make a layer that draws the images of a `render` callback.
 
         `from_geotiff` and `from_pmtiles` make their layer with this function.
         """
+        # A value that is not a tileset is left for the trait to reject.
+        if isinstance(_tileset, RasterTileset):
+            _crs = _tileset.crs
+        elif _tileset is None and _crs is None:
+            raise ValueError("Without a _tileset, _crs is required")
+
         # `__init__` takes a source. So this function makes the instance with
         # `__new__`, and then runs the `__init__` of the base class.
         layer = RasterLayer.__new__(RasterLayer)
         layer._source = None
         layer._init_tiles(fetch_tile=_fetch_tile, bounds=_bounds, center=_center)
         super(RasterLayer, layer).__init__(
-            _tile_matrix_set=_tile_matrix_set,
+            _tileset=_tileset,
             _crs=_crs,
             render=_render_tile,
             **kwargs,
@@ -632,8 +644,8 @@ class RasterLayer(BaseLayer, Generic[T]):
 
         return RasterLayer._from_tiles(
             # PMTiles archives use standard Web Mercator XYZ tiles, which the
-            # frontend renders when there's no tile matrix set.
-            _tile_matrix_set=None,
+            # frontend renders when there's no tileset.
+            _tileset=None,
             _crs="EPSG:3857",
             _fetch_tile=fetch_tile,
             _render_tile=render_tile,
@@ -685,9 +697,18 @@ class RasterLayer(BaseLayer, Generic[T]):
             A new RasterLayer instance.
 
         """
-        from async_geotiff.tms import generate_tms
-
-        tms = generate_tms(geotiff)
+        # Overviews are listed finest first; levels go coarsest first.
+        images: list[GeoTIFF | Overview] = [*reversed(geotiff.overviews), geotiff]
+        levels = [
+            AffineLevel(
+                transform=image.transform,
+                width=image.width,
+                height=image.height,
+                tile_width=image.tile_width,
+                tile_height=image.tile_height,
+            )
+            for image in images
+        ]
 
         async def geotiff_fetch_tile(
             x: int,
@@ -695,9 +716,7 @@ class RasterLayer(BaseLayer, Generic[T]):
             z: int,
         ) -> Tile:
             """Fetch a specific tile from the GeoTIFF."""
-            images: list[GeoTIFF | Overview] = [geotiff, *geotiff.overviews]
-            image = images[len(images) - 1 - z]
-            return await image.fetch_tile(x, y, boundless=False)
+            return await images[z].fetch_tile(x, y, boundless=False)
 
         transformer = Transformer.from_crs(geotiff.crs, "EPSG:4326", always_xy=True)
         wgs84_bounds = transformer.transform_bounds(*geotiff.bounds)
@@ -707,12 +726,9 @@ class RasterLayer(BaseLayer, Generic[T]):
         )
 
         return RasterLayer._from_tiles(
-            _tile_matrix_set=tms,
-            _crs=geotiff.crs,
+            _tileset=AffineTileset(levels, geotiff.crs),
             _fetch_tile=geotiff_fetch_tile,
             _render_tile=render,
-            # min_zoom=0,
-            # max_zoom=len(tms.tileMatrices) - 1,
             _bounds=Bbox(*wgs84_bounds),
             _center=wgs84_center,
             **kwargs,
@@ -720,7 +736,16 @@ class RasterLayer(BaseLayer, Generic[T]):
 
     _layer_type = t.Unicode("raster")
 
-    _tile_matrix_set: TileMatrixSet = TileMatrixSetTrait(allow_none=True).tag(sync=True)  # type: ignore
+    _tileset: RasterTileset | None = RasterTilesetTrait(
+        allow_none=True,
+        default_value=None,
+    ).tag(sync=True)  # type: ignore
+    """The tile grid, as a [RasterTileset][lonboard.raster.RasterTileset].
+
+    Its levels may be in any order; `fetch_tile` receives the index into
+    `levels` as `z`. `None` means standard Web Mercator XYZ tiles, as PMTiles
+    archives use.
+    """
 
     _crs: CRS = ProjectionTrait().tag(sync=True)  # type: ignore
 

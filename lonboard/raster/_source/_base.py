@@ -8,13 +8,12 @@ if TYPE_CHECKING:
     from collections.abc import Iterator
 
     import numpy as np
-    from morecantile import TileMatrixSet
     from numpy.typing import NDArray
-    from pyproj import CRS
     from raster_expr import Expr
     from raster_expr.client import Input, Program
 
     from lonboard._geoarrow.ops import Bbox
+    from lonboard.raster._models import RasterTileset
 
 
 T = TypeVar("T")
@@ -88,11 +87,8 @@ class RasterSource(ABC, Generic[T]):
         Expressions are experimental. This API can change in a later version.
     """
 
-    _tile_matrix_set: TileMatrixSet
-    """The tile grid of the data."""
-
-    _crs: CRS
-    """The coordinate reference system of the tile grid."""
+    _tileset: RasterTileset
+    """The tile grid of the data, with its coordinate reference system."""
 
     _bounds: Bbox
     """The bounds of the data, in WGS84 degrees."""

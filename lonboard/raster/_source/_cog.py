@@ -7,6 +7,7 @@ import numpy as np
 from pyproj.transformer import Transformer
 
 from lonboard._geoarrow.ops import Bbox
+from lonboard.raster._models import AffineLevel, AffineTileset
 from lonboard.raster._source._base import (
     RasterSource,
     StorageType,
@@ -86,7 +87,6 @@ class COGSource(RasterSource["Tile"]):
 
         """
         from async_geotiff.enums import Interleaving
-        from async_geotiff.tms import generate_tms
 
         self._geotiff = geotiff
         self._dtype = _storage_type(geotiff.dtype)
@@ -126,8 +126,19 @@ class COGSource(RasterSource["Tile"]):
             geotiff,
         ]
         self._has_mask = _has_mask(geotiff)
-        self._tile_matrix_set = generate_tms(geotiff)
-        self._crs = geotiff.crs
+        self._tileset = AffineTileset(
+            [
+                AffineLevel(
+                    transform=image.transform,
+                    width=image.width,
+                    height=image.height,
+                    tile_width=image.tile_width,
+                    tile_height=image.tile_height,
+                )
+                for image in self._images
+            ],
+            geotiff.crs,
+        )
 
         transformer = Transformer.from_crs(geotiff.crs, "EPSG:4326", always_xy=True)
         min_x, min_y, max_x, max_y = transformer.transform_bounds(*geotiff.bounds)
