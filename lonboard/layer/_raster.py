@@ -117,8 +117,7 @@ def handle_anywidget_dispatch(
             task.cancel()
         return
 
-    # An error of the browser, such as a page with no WebGPU, which shows under the
-    # map.
+    # An error of the browser, such as a page with no WebGPU, which the map shows.
     if kind == MSG_KIND_ERROR:
         message = msg.get("message")
         if isinstance(message, str):
@@ -741,9 +740,8 @@ class RasterLayer(BaseLayer, Generic[T]):
     A value that the layer cannot draw raises a `TraitError` at the line of the
     assignment, and the layer keeps the value that it had. Such a value is a color
     that reads an array that the source does not give, or a color for a layer of a
-    callback. If the browser cannot run the shader of a new color, the text under
-    the map gives the error, and the map keeps the old colors. `render` is then the
-    new color.
+    callback. If the browser cannot run the shader of a new color, the map shows the
+    error, and it keeps the old colors. `render` is then the new color.
 
     !!! warning
         Expressions are experimental. This API can change in a later version.
