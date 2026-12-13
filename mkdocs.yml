@@ -44,6 +44,7 @@ nav:
       - examples/overture-geoparquet.ipynb
       - examples/raster-cog-nlcd-server.ipynb
       - examples/raster-cog-rgb-server.ipynb
+      - examples/raster-titiler.ipynb
       - examples/air-traffic-control.ipynb
       - examples/global-boundaries.ipynb
       - examples/raster-pmtiles.ipynb
@@ -215,7 +216,7 @@ plugins:
             - https://developmentseed.org/obspec/latest/objects.inv
             - https://developmentseed.org/obstore/latest/objects.inv
             - https://docs.python.org/3/objects.inv
-            - https://duckdb.org/docs/current/clients/python/reference/objects.inv
+            - https://duckdb.org/docs/2.0/clients/python/reference/objects.inv
             - https://fiona.readthedocs.io/en/stable/objects.inv
             - https://geoarrow.github.io/geoarrow-rs/python/latest/objects.inv
             - https://geoarrow.org/geoarrow-python/main/objects.inv
@@ -234,7 +235,7 @@ plugins:
             - https://pyogrio.readthedocs.io/en/stable/objects.inv
             - https://pyproj4.github.io/pyproj/stable/objects.inv
             - https://pysal.org/libpysal/stable/objects.inv
-            - https://pysal.org/mapclassify/objects.inv
+            - https://pysal.org/mapclassify/stable/objects.inv
             - https://python-visualization.github.io/folium/latest/objects.inv
             - https://rasterio.readthedocs.io/en/stable/objects.inv
             - https://residentmario.github.io/geoplot/objects.inv

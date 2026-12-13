@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 
 import { BaseModel } from "../model/base.js";
 import { BaseLayerModel } from "../model/layer/base.js";
-import { RasterModel } from "../model/layer/raster.js";
+import { RasterModel } from "../model/layer/raster/index.js";
 import { FakeWidgetModel } from "./fake-widget-model.js";
 
 class OpacityModel extends BaseModel {
