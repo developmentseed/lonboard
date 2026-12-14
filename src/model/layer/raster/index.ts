@@ -373,23 +373,14 @@ export class RasterModel extends BaseLayerModel {
 
     if (this.loadingTileRunner === null) {
       const loading = this.makeTileRunner(render.shader).then((runner) => {
-        // The layer dropped this runner while the page made it.
-        if (this.loadingTileRunner !== loading) {
-          runner.destroy();
-          throw new Error("The layer draws another shader");
-        }
-
         this.useTileRunner(runner, render);
         return runner;
       });
       this.loadingTileRunner = loading;
 
-      // Python shows the error of the runner of the shader that the layer
-      // draws, and not the error of a runner that it dropped.
+      // Python shows the error of a runner that the page could not make.
       loading.catch((error: unknown) => {
-        if (this.loadingTileRunner === loading) {
-          this.reportError(error);
-        }
+        this.reportError(error);
       });
     }
     return this.loadingTileRunner;
@@ -498,8 +489,8 @@ export class RasterModel extends BaseLayerModel {
   }
 
   /**
-   * Send the text of an error to Python, which shows it under the map. Each
-   * text goes one time, and not one time for each tile.
+   * Send the text of an error to Python, and the map shows it. Each text goes
+   * one time, and not one time for each tile.
    */
   protected reportError(error: unknown): void {
     // The text of a missing WebGPU names its cause, and the name of its class
@@ -637,7 +628,7 @@ export class RasterModel extends BaseLayerModel {
   }
 
   /**
-   * Load no new tile after the WebGPU device is lost, and say so under the map.
+   * Load no new tile after the WebGPU device is lost, and say so on the map.
    * The tiles on the map stay, because their textures are on the device of
    * deck.gl. A new view of the map makes a new runner on a new device.
    */
