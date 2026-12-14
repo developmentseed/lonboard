@@ -13,6 +13,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 import pytest
+from playwright.sync_api import expect
 
 from lonboard._environment import DEFAULT_HEIGHT
 
@@ -20,7 +21,7 @@ if TYPE_CHECKING:
     from collections.abc import Iterator
     from pathlib import Path
 
-    from playwright.sync_api import Page
+    from playwright.sync_api import Locator, Page
 
 # A map with no layer and no basemap, so that the tests need no network.
 MAP = """\
@@ -36,8 +37,12 @@ with Sidecar(title="Map", anchor="split-right"):
     display(m)
 """
 
-# The most height of the sidecar under the map. The outputs for errors are under the
-# map, and they take no height when they are empty.
+# Write an error into the output of the errors of the map.
+WRITE_ERROR = """\
+m._error_output.append_stderr("Tile 12/1206/1539 did not load: the server gave 503.")
+"""
+
+# The most height of the sidecar under the map.
 MAX_HEIGHT_UNDER_MAP = 10
 
 # Whether the kernel of the notebook that JupyterLab shows is idle.
@@ -50,6 +55,14 @@ KERNEL_IS_IDLE = """
 RUN_ALL_CELLS = """
 async () => {
   await globalThis.jupyterapp.commands.execute("notebook:run-all-cells");
+}
+"""
+
+# Run code in the kernel of the notebook that JupyterLab shows, with no cell.
+RUN_CODE = """
+async (code) => {
+  const panel = globalThis.jupyterapp.shell.currentWidget;
+  await panel.sessionContext.session.kernel.requestExecute({ code }).done;
 }
 """
 
@@ -210,3 +223,43 @@ def test_map_in_the_output_of_a_cell_has_the_default_height(page, jupyter_lab):
     box = page.locator(".jp-Notebook div.lonboard").bounding_box()
     assert box is not None
     assert box["height"] == float(DEFAULT_HEIGHT.removesuffix("px"))
+
+
+def _height(locator: Locator) -> float:
+    """Return the height of the element of a locator."""
+    box = locator.bounding_box()
+    assert box is not None
+    return box["height"]
+
+
+def test_an_error_does_not_change_the_height_of_a_map_in_a_sidecar(page, jupyter_lab):
+    page.set_viewport_size({"width": 1440, "height": 1000})
+    _run_notebook(page, jupyter_lab, [MAP, SHOW_IN_SIDECAR])
+    map_element = page.locator(".jupyterlab-sidecar div.lonboard")
+    map_element.locator("canvas").wait_for(timeout=60_000)
+    _wait_for_height_under_map(page)
+    before = _height(map_element)
+
+    page.evaluate(RUN_CODE, WRITE_ERROR)
+    expect(page.locator(".jupyterlab-sidecar")).to_contain_text("did not load")
+
+    assert _height(map_element) == before
+
+
+def test_an_error_does_not_change_the_height_of_the_output_of_a_cell(
+    page,
+    jupyter_lab,
+):
+    page.set_viewport_size({"width": 1440, "height": 1000})
+    _run_notebook(page, jupyter_lab, [f"{MAP}m"])
+    map_element = page.locator(".jp-Notebook div.lonboard")
+    map_element.locator("canvas").wait_for(timeout=60_000)
+    output = page.locator(".jp-Notebook .jp-OutputArea-output").filter(
+        has=page.locator("div.lonboard"),
+    )
+    before = _height(output)
+
+    page.evaluate(RUN_CODE, WRITE_ERROR)
+    expect(output).to_contain_text("did not load")
+
+    assert _height(output) == before
