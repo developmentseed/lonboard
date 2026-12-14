@@ -63,7 +63,7 @@ def map_to_html(
                 # Necessary to pass the state of _this_ specific map. Otherwise, the
                 # state of all known widgets will be included, ballooning the file size.
                 state = dependency_state((m), drop_defaults=False)
-                # The export shows no errors. Their text can have the paths of the
+                # The export should show no errors. Their text can have the paths of the
                 # files on the computer that made the export.
                 for output in m._error_outputs:  # noqa: SLF001
                     state[output.model_id]["state"]["outputs"] = []
