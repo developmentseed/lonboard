@@ -16,6 +16,7 @@
  */
 @import "tailwindcss/theme.css" theme(inline);
 @source "./";
+@source "../node_modules/@heroui/theme/dist/components/alert.js";
 @source "../node_modules/@heroui/theme/dist/components/button.js";
 @plugin "./hero.ts";
 @custom-variant dark (&:is(.dark *));

@@ -73,7 +73,7 @@ READ_TEXTURES = """
 }
 """
 
-# The text under the map of a layer whose WebGPU device is lost.
+# The text on the map of a layer whose WebGPU device is lost.
 DEVICE_LOST = (
     "The browser lost the WebGPU device, and this layer draws no new tile until you "
     "show the map again."
@@ -146,7 +146,7 @@ def wait_for_tiles(page_session: Page, layer: RasterLayer) -> int:
 
 
 def wait_for_error(page_session: Page, layer: RasterLayer, text: str) -> str:
-    """Wait until the text under the map of a layer has `text`, and return it all."""
+    """Wait until the text on the map of a layer has `text`, and return it all."""
     shown = ""
     for _ in range(80):
         shown = "".join(output["text"] for output in layer._error_output.outputs)
@@ -457,7 +457,7 @@ def test_a_layer_that_leaves_the_map_frees_its_tiles(page_session, tmp_path):
 
 
 @pytest.mark.usefixtures("solara_test")
-def test_a_shader_that_webgpu_refuses_shows_its_error_under_the_map(
+def test_a_shader_that_webgpu_refuses_shows_its_error_on_the_map(
     page_session,
     tmp_path,
 ):
@@ -483,7 +483,7 @@ def test_a_shader_that_webgpu_refuses_shows_its_error_under_the_map(
 
 
 @pytest.mark.usefixtures("solara_test")
-def test_a_shader_of_another_form_shows_the_error_of_the_runtime_under_the_map(
+def test_a_shader_of_another_form_shows_the_error_of_the_runtime_on_the_map(
     page_session,
     tmp_path,
 ):
@@ -511,7 +511,7 @@ def test_a_shader_of_another_form_shows_the_error_of_the_runtime_under_the_map(
         ),
     ],
 )
-def test_a_page_with_no_webgpu_shows_the_cause_under_the_map(
+def test_a_page_with_no_webgpu_shows_the_cause_on_the_map(
     page_session,
     tmp_path,
     take_away,
@@ -526,7 +526,7 @@ def test_a_page_with_no_webgpu_shows_the_cause_under_the_map(
 
 
 @pytest.mark.usefixtures("solara_test")
-def test_an_error_of_each_tile_shows_one_time_under_the_map(page_session, tmp_path):
+def test_an_error_of_each_tile_shows_one_time_on_the_map(page_session, tmp_path):
     path = write_geotiff(tmp_path / "gradient.tif", gradient(3, 256, np.uint8))
     layer = true_color_layer(open_source(path))
     # Each of the 16 tiles of the view gives the same error, for an input that the
