@@ -51,10 +51,26 @@ KERNEL_IS_IDLE = """
   ?.status === "idle"
 """
 
+# Define `withLimit(work, name)` on the page. It settles as `work` does, and it
+# rejects when `work` does not settle in two minutes. A kernel that reads no request
+# would else hold the test with no end.
+WITH_LIMIT = """
+globalThis.withLimit = (work, name) =>
+  Promise.race([
+    work,
+    new Promise((_, reject) => {
+      setTimeout(() => reject(new Error(`${name} did not end in 2 minutes`)), 120_000);
+    }),
+  ]);
+"""
+
 # Run each cell of the notebook that JupyterLab shows.
 RUN_ALL_CELLS = """
 async () => {
-  await globalThis.jupyterapp.commands.execute("notebook:run-all-cells");
+  await withLimit(
+    globalThis.jupyterapp.commands.execute("notebook:run-all-cells"),
+    "The run of the cells",
+  );
 }
 """
 
@@ -62,7 +78,10 @@ async () => {
 RUN_CODE = """
 async (code) => {
   const panel = globalThis.jupyterapp.shell.currentWidget;
-  await panel.sessionContext.session.kernel.requestExecute({ code }).done;
+  await withLimit(
+    panel.sessionContext.session.kernel.requestExecute({ code }).done,
+    "The run of the code",
+  );
 }
 """
 
@@ -163,6 +182,7 @@ def _run_notebook(page: Page, lab: JupyterLab, cells: list[str]) -> None:
         "nbformat_minor": 5,
     }
     (lab.root / name).write_text(json.dumps(notebook))
+    page.add_init_script(WITH_LIMIT)
     page.goto(
         f"{lab.url}/lab/workspaces/{workspace}/tree/{name}?reset&token={lab.token}",
     )
