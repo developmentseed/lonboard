@@ -368,23 +368,14 @@ export class RasterModel extends BaseLayerModel {
 
     if (this.loadingTileRunner === null) {
       const loading = this.makeTileRunner(render.shader).then((runner) => {
-        // The layer dropped this runner while the page made it.
-        if (this.loadingTileRunner !== loading) {
-          runner.destroy();
-          throw new Error("The layer draws another shader");
-        }
-
         this.useTileRunner(runner, render);
         return runner;
       });
       this.loadingTileRunner = loading;
 
-      // Python shows the error of the runner of the shader that the layer
-      // draws, and not the error of a runner that it dropped.
+      // Python shows the error of a runner that the page could not make.
       loading.catch((error: unknown) => {
-        if (this.loadingTileRunner === loading) {
-          this.reportError(error);
-        }
+        this.reportError(error);
       });
     }
     return this.loadingTileRunner;
