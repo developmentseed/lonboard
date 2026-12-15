@@ -9,7 +9,7 @@
 **Amended:** 2026-12-14: checked again against #1357 at `e416775`. `AffineTileset.from_tms` replaces `TileMatrixSetAdaptor` ("Let's prefer this to a new `TileMatrixSetAdaptor` public object"), a tileset has no `bounds`, and Python sorts the levels. `XarraySource` replaces `from_xarray`, so drawing data pixels on the GPU, a non-goal on 2026-11-13, is in scope.
 **Amended:** 2026-12-15: #1358 implements step 2. `XarraySource` takes `crs`, `transform` and `dtype`, and no `tile_size`: a tile follows the chunks of the array. The dims are `(y, x)` or `(band, y, x)`, with the dim of the bands named `band`, and NaN and `_FillValue` have the strict form of step 2 until Kyle decides.
 **Amended:** 2026-12-15: #1359 implements step 3. `XarraySource` takes a `Dataset` too, and a source of a `Dataset` or of a tree has an array for each variable, which `source["name"]` gives, as Kyle asked in the review of #1358. A tile of an expression reads only the arrays that the shader of the page reads. A tree is a class method, `XarraySource.from_datatree(tree)`, with no `transform=`, because each level has its transform in the tree. Whether a tree stays a class method is open for Kyle (step 3).
-**Amended:** 2026-12-15: #1428 builds the CF CRS finder of "Later steps". A CRS that the metadata states comes before the guess from the names of longitude and latitude, and the GeoZarr attrs and a CF grid mapping must state one CRS. A grid mapping that an array names and does not have raises an error that names `decode_coords="all"`.
+**Amended:** 2026-12-15: #1428 builds the CF CRS finder of "Later steps". A CRS that the metadata states comes before the guess from the names of longitude and latitude, and the GeoZarr attrs and a CF grid mapping must state one CRS. A source of a `Dataset` or of a tree reads the grid mapping that a variable names also where xarray keeps it as a data variable. For a `DataArray`, a grid mapping that it names and does not have raises an error that names `decode_coords="all"`.
 
 Updates the April design in [#1179](https://github.com/developmentseed/lonboard/pull/1179). Its reasoning on why Python fetches still
 holds. Its architecture section is replaced by this document. `RasterTileLayer`
@@ -542,9 +542,12 @@ with `grid_mapping` in the encoding of the array; GDAL names it for its
 projection, such as `transverse_mercator` or `crs`; xarray writes it to a
 netCDF or a Zarr file and reads it back. xarray keeps it as a coordinate of an
 array only with `decode_coords="all"`: by default it is a data variable of the
-Dataset, and `grid_mapping` is in `attrs`. So a grid mapping that an array
-names and does not have raises an error that names `decode_coords="all"`, also
-when the dims are named `lat` and `lon`. The GeoZarr attrs and a CF grid
+Dataset, and `grid_mapping` is in `attrs`. A source of a `Dataset` or of a tree
+makes each grid mapping that a variable names a coordinate, so
+`XarraySource(xr.open_dataset(path))` needs no `decode_coords="all"`. A
+`DataArray` does not hold the data variable, so a grid mapping that it names and
+does not have raises an error that names `decode_coords="all"`, also when the
+dims are named `lat` and `lon`. The GeoZarr attrs and a CF grid
 mapping must state one CRS, compared with no regard to the order of its axes,
 or the source raises an error that names `crs=`; the guess from the names of
 longitude and latitude comes only with no CRS in the metadata. For a tree, the

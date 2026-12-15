@@ -35,6 +35,7 @@ from lonboard.raster._source._xarray_grid import (
     dataset_crs,
     dataset_variables,
     default_min_zoom,
+    grid_mapping_coords,
     level_for,
     multiscale_levels,
     roll_longitude,
@@ -213,10 +214,12 @@ class XarraySource(RasterSource[TileT]):
     are the centers of the pixels, or from `transform`. Its CRS comes from `crs`, or
     from the metadata of the data: the GeoZarr attributes `proj:code`, `proj:wkt2`
     or `proj:projjson` of the Dataset or of each array, or a CF grid mapping, such
-    as the coordinate `spatial_ref` that rioxarray writes. xarray keeps the grid
-    mapping of a netCDF or Zarr file as a coordinate of an array only with
-    `decode_coords="all"`. With no CRS in the metadata, the CRS is `EPSG:4326` for
-    spatial dims named like longitude and latitude. A longitude of 0 to 360 is moved to -180 to 180. A tile is a whole
+    as the coordinate `spatial_ref` that rioxarray writes. A source of a Dataset
+    reads the grid mapping that a variable names, also where xarray keeps it as a
+    data variable. xarray keeps the grid mapping of a netCDF or Zarr file as a
+    coordinate of a DataArray only with `decode_coords="all"`. With no CRS in the
+    metadata, the CRS is `EPSG:4326` for spatial dims named like longitude and
+    latitude. A longitude of 0 to 360 is moved to -180 to 180. A tile is a whole
     number of chunks of the first array, of at least 256 pixels, and 512 pixels for
     an array with no chunks.
 
@@ -370,6 +373,7 @@ class XarraySource(RasterSource[TileT]):
         match data:
             # A Dataset: an array for each variable, with the name of the variable.
             case xr.Dataset():
+                data = grid_mapping_coords(data)
                 variables = dataset_variables(data)
                 level = data[list(variables)]
                 form = _variables_form(variables, name=name, dtype=dtype)

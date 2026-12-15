@@ -15,7 +15,7 @@ if TYPE_CHECKING:
 else:
     xr = pytest.importorskip("xarray")
 
-from lonboard.raster import AffineLevel
+from lonboard.raster import AffineLevel, XarraySource
 from lonboard.raster._source._xarray_grid import (
     WindowLoader,
     chunk_tile_size,
@@ -76,8 +76,8 @@ def _with_grid_mapping(
 def _zarr_with_grid_mapping(
     *,
     decode_coords: bool | Literal["coordinates", "all"],
-) -> xr.DataArray:
-    """Return an array with a CF grid mapping, from a Zarr store that xarray writes.
+) -> xr.Dataset:
+    """Return a Dataset of the array `v` with a CF grid mapping, from a Zarr store that xarray writes.
 
     xarray reads the store with `decode_coords`.
     """
@@ -86,7 +86,7 @@ def _zarr_with_grid_mapping(
     da = _with_grid_mapping(_da([1.0, 0.0], [0.0, 1.0], dims=("y", "x")), "EPSG:32612")
     da.encoding["grid_mapping"] = "spatial_ref"
     da.to_dataset(name="v").to_zarr(store)
-    return xr.open_zarr(store, chunks=None, decode_coords=decode_coords)["v"]
+    return xr.open_zarr(store, chunks=None, decode_coords=decode_coords)
 
 
 def test_spatial_dims_are_last_two():
@@ -257,13 +257,19 @@ def test_find_crs_grid_mapping_with_no_crs_names_crs():
 
 
 def test_find_crs_of_a_zarr_store_that_xarray_reads_with_decode_coords_all():
-    assert find_crs(_zarr_with_grid_mapping(decode_coords="all")).to_epsg() == 32612
+    da = _zarr_with_grid_mapping(decode_coords="all")["v"]
+    assert find_crs(da).to_epsg() == 32612
 
 
 def test_find_crs_of_a_zarr_store_that_xarray_reads_by_default_names_decode_coords():
     # xarray keeps the grid mapping as a data variable, outside the DataArray.
     with pytest.raises(ValueError, match="decode_coords='all'"):
-        find_crs(_zarr_with_grid_mapping(decode_coords=True))
+        find_crs(_zarr_with_grid_mapping(decode_coords=True)["v"])
+
+
+def test_a_source_of_a_dataset_that_xarray_reads_by_default_finds_its_grid_mapping():
+    source = XarraySource(_zarr_with_grid_mapping(decode_coords=True))
+    assert source._tileset.crs.to_epsg() == 32612
 
 
 def test_roll_longitude():

@@ -217,6 +217,21 @@ def cf_crs(da: xr.DataArray) -> CRS | None:
         ) from error
 
 
+def grid_mapping_coords(ds: xr.Dataset) -> xr.Dataset:
+    """Return `ds` with each grid mapping that one of its data variables names as a coordinate.
+
+    xarray decodes a CF grid mapping as a coordinate only with `decode_coords="all"`.
+    By default it keeps the grid mapping as a data variable, which the attribute
+    `grid_mapping` of an array names. As a coordinate, it is a coordinate of each
+    array, where `cf_crs` reads it.
+    """
+    names = {
+        da.encoding.get("grid_mapping", da.attrs.get("grid_mapping"))
+        for da in ds.data_vars.values()
+    }
+    return ds.set_coords([name for name in ds.data_vars if name in names])
+
+
 _LON_NAMES = {"lon", "longitude"}
 _LAT_NAMES = {"lat", "latitude"}
 
@@ -530,7 +545,7 @@ def _level_dataset(tree: xr.DataTree, asset: str) -> xr.Dataset:
             f"The level {asset!r} of the multiscales layout is an array, and each level of a tree is a group that holds its arrays as data variables.",
         )
 
-    dataset = node.to_dataset()
+    dataset = grid_mapping_coords(node.to_dataset())
     variables = dataset_variables(dataset, where=f"the level {asset!r} of the tree")
     return dataset[list(variables)]
 

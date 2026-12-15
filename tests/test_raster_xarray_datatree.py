@@ -216,15 +216,29 @@ def test_crs_replaces_the_crs_of_the_attributes_of_a_tree():
     assert source._tileset.crs.to_epsg() == 4269
 
 
-def test_a_tree_with_no_geozarr_attributes_takes_the_grid_mapping_of_a_level():
+@pytest.mark.parametrize(
+    "decode_coords",
+    [
+        # xarray decodes the grid mapping as a coordinate with decode_coords="all".
+        "all",
+        # By default, it keeps it as a data variable, which `grid_mapping` names.
+        True,
+    ],
+)
+def test_a_tree_with_no_geozarr_attributes_takes_the_grid_mapping_of_a_level(
+    decode_coords,
+):
     grid_mapping = CRS.from_epsg(32612)
     attrs = {**grid_mapping.to_cf(), "spatial_ref": grid_mapping.to_wkt()}
-    levels = {
-        name: level.rename(lat="y", lon="x").assign_coords(
-            spatial_ref=xr.DataArray(0, attrs=attrs),
-        )
-        for name, level in levels_of(global_da()).items()
-    }
+    levels = {}
+    for name, level in levels_of(global_da()).items():
+        projected = level.rename(lat="y", lon="x")
+        projected["spatial_ref"] = xr.DataArray(0, attrs=attrs)
+        for variable in ("v", "w"):
+            projected[variable].attrs["grid_mapping"] = "spatial_ref"
+        if decode_coords == "all":
+            projected = projected.set_coords("spatial_ref")
+        levels[name] = projected
     tree = multiscale_tree(levels)
     tree.attrs = {"multiscales": tree.attrs["multiscales"]}
 
