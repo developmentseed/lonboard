@@ -99,6 +99,7 @@ dev = [
     "pyogrio>=0.9.0",
     "pytest>=8.3.4",
     "pytest-ipywidgets>=1.54.0",
+    "pytest-xdist>=3.6",
     "raster-expr>=0.1.0a3",
     "rasterio>=1.4.3",
     "ruff>=0.16.0",

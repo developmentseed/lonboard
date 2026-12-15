@@ -54,8 +54,10 @@ jobs:
         run: |
           uv run playwright install chromium
 
+      # One worker for each core. The browser tests are most of the time of a
+      # run, and each worker has its own server on its own port.
       - name: Run tests
-        run: uv run pytest
+        run: uv run pytest -n auto
 
       # Ensure docs build without warnings
       - name: Check docs
