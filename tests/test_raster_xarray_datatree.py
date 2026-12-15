@@ -360,12 +360,12 @@ def test_a_level_of_another_data_type_is_refused():
         XarraySource.from_datatree(multiscale_tree(levels), variable="v")
 
 
-def test_a_level_of_another_fill_value_is_refused():
+def test_a_level_of_another_missing_value_is_refused():
     levels = levels_of(global_da("int16"))
     levels["0"]["v"].attrs["_FillValue"] = -9999
     levels["1"]["v"].attrs["_FillValue"] = -1
 
-    with pytest.raises(ValueError, match="fill values"):
+    with pytest.raises(ValueError, match="missing values"):
         XarraySource.from_datatree(multiscale_tree(levels), variable="v")
 
 

@@ -46,7 +46,7 @@ if TYPE_CHECKING:
 _SOURCE_NUMBERS = itertools.count()
 """The number of each new source, which makes the name of its input."""
 
-_FILL_VALUE_ATTRIBUTES = ("_FillValue", "missing_value")
+_MISSING_VALUE_ATTRIBUTES = ("_FillValue", "missing_value")
 """The CF attributes whose values mark a pixel that is not valid."""
 
 
@@ -79,10 +79,16 @@ class XarraySource(RasterSource["xr.DataArray"]):
     `int8`, `int16`, `int32`, `uint8`, `uint16`, `uint32` or `float32`, and
     `float64` read as `float32`. Give `dtype` for a data type that the browser does
     not read, such as `int64`. A pixel that is not finite is not valid, such as the
-    NaN that xarray gives for a fill value when it decodes the data. For data that
-    xarray did not decode, the value of the attribute `_FillValue` or
-    `missing_value` is the nodata value of the array. The source does not read
-    `valid_min`, `valid_max` or `valid_range`, as xarray does not.
+    NaN that xarray gives for a missing value when it decodes the data. For data that
+    xarray did not decode, the value of the CF attribute `_FillValue` or
+    `missing_value`, which marks missing data, is the nodata value of the array. The
+    source does not read `valid_min`, `valid_max` or `valid_range`, as xarray does
+    not.
+
+    The `fill_value` of a Zarr array is not a nodata value: it is the value of an
+    element that is not stored, and the source does not read it. For a Zarr v2
+    store, xarray gives that `fill_value` as `_FillValue`, unless the store is opened
+    with `use_zarr_fill_value_as_mask=False`.
 
     A callback gets each tile as a `DataArray`: the window of the array, with its
     coordinates, in the data type of the array.
@@ -202,7 +208,7 @@ class XarraySource(RasterSource["xr.DataArray"]):
         [multiscales convention](https://github.com/zarr-conventions/multiscales),
         whose `layout` names the group of each level. The group of a level holds its
         array as the data variable `variable`, with the dims `(y, x)` or
-        `(band, y, x)`. The levels have the same dims, data type and fill values.
+        `(band, y, x)`. The levels have the same dims, data type and missing values.
 
         The grid of a level comes from the `spatial:transform` of its item of the
         layout, or from the coordinates of its array, as for a `DataArray`. A tile is
@@ -256,7 +262,7 @@ class XarraySource(RasterSource["xr.DataArray"]):
             ValueError: If the root of `tree` has no `multiscales` layout, if the
                 layout names a level that is not a group of the tree, or if the
                 group of a level has no data variable `variable`. If two levels
-                differ in their dims, data type or fill values, or have one pixel
+                differ in their dims, data type or missing values, or have one pixel
                 size. If the `spatial:transform` of a level is not six numbers of
                 the registration `"pixel"`, or if a level has neither a
                 `spatial:transform` nor a regular grid. If the source finds no CRS,
@@ -354,8 +360,8 @@ class XarraySource(RasterSource["xr.DataArray"]):
             ValueError: If the browser does not read the data type of the array and
                 the source has no `dtype`, or if the attributes `_FillValue` and
                 `missing_value` of the array give two values.
-            OverflowError: If the fill value of the array does not fit the data type
-                of the input, such as `-9999` for `uint8`.
+            OverflowError: If the value of `_FillValue` or `missing_value` does not
+                fit the data type of the input, such as `-9999` for `uint8`.
 
         """
         _require_raster_expr()
@@ -429,17 +435,17 @@ class XarraySource(RasterSource["xr.DataArray"]):
         return storage_type
 
     def _nodata(self, storage_type: StorageType) -> float | None:
-        """Return the nodata value of the input: the fill value of the array, cast.
+        """Return the nodata value of the input: the CF missing value of the array, cast.
 
         Raises:
             ValueError: If the attributes `_FillValue` and `missing_value` give two
                 values.
 
         """
-        values = _fill_values(self._arrays[0].attrs)
+        values = _missing_values(self._arrays[0].attrs)
         if len(values) > 1:
             raise ValueError(
-                f"The DataArray has the fill values {', '.join(map(repr, values))} in its attributes _FillValue and missing_value, and an expression reads one nodata value. Open the data with the decoding of xarray (mask_and_scale=True, its default), which makes each fill value NaN, or keep one of the attributes.",
+                f"The DataArray has the values {', '.join(map(repr, values))} in its attributes _FillValue and missing_value, and an expression reads one nodata value. Open the data with the decoding of xarray (mask_and_scale=True, its default), which makes each fill value NaN, or keep one of the attributes.",
             )
 
         if not values:
@@ -489,7 +495,7 @@ def _not_a_data_tree_err(tree: object, xr: Any) -> TypeError:
 
 
 def _check_one_input(levels: list[MultiscaleLevel]) -> None:
-    """Raise a `ValueError` if two levels of a tree differ in their data type or fill values.
+    """Raise a `ValueError` if two levels of a tree differ in their data type or missing values.
 
     An expression reads each level of a tree as one input, which has one data type and
     one nodata value.
@@ -501,10 +507,10 @@ def _check_one_input(levels: list[MultiscaleLevel]) -> None:
                 f"The level {level.asset!r} of the tree has the data type {level.array.dtype}, and the level {first.asset!r} has {first.array.dtype}. Each level of a multiscale tree has one data type.",
             )
 
-        fill_values = _fill_values(level.array.attrs)
-        if fill_values != _fill_values(first.array.attrs):
+        missing_values = _missing_values(level.array.attrs)
+        if missing_values != _missing_values(first.array.attrs):
             raise ValueError(
-                f"The level {level.asset!r} of the tree has the fill values {fill_values}, and the level {first.asset!r} has {_fill_values(first.array.attrs)}. Each level of a multiscale tree has the same fill values.",
+                f"The level {level.asset!r} of the tree has the missing values {missing_values} in its attributes _FillValue and missing_value, and the level {first.asset!r} has {_missing_values(first.array.attrs)}. Each level of a multiscale tree has the same missing values.",
             )
 
 
@@ -564,13 +570,13 @@ def _check_range(values: np.ndarray, storage_type: StorageType) -> None:
         )
 
 
-def _fill_values(attrs: Mapping[Hashable, Any]) -> list[Any]:
-    """Return each value of the attributes `_FillValue` and `missing_value`, but NaN.
+def _missing_values(attrs: Mapping[Hashable, Any]) -> list[Any]:
+    """Return each value of the CF attributes `_FillValue` and `missing_value`, but NaN.
 
     A NaN pixel is not valid already, as each pixel that is not finite is.
     """
     values = []
-    for name in _FILL_VALUE_ATTRIBUTES:
+    for name in _MISSING_VALUE_ATTRIBUTES:
         for value in np.ravel(attrs.get(name, [])).tolist():
             is_nan = isinstance(value, float) and math.isnan(value)
             if not is_nan and value not in values:
