@@ -167,7 +167,6 @@ class XarraySource(RasterSource["xr.DataArray"]):
 
         y_dim, x_dim = spatial_dims(data)
         crs = CRS.from_user_input(crs) if crs is not None else find_crs(data)
-        self._dtype = None if dtype is None else _cast_type(data.dtype, dtype)
 
         # A transform places the array, and its coordinates are not read.
         if transform is None:
@@ -176,9 +175,34 @@ class XarraySource(RasterSource["xr.DataArray"]):
             transform = coordinate_transform(data, y_dim, x_dim)
 
         # One level, yet: a multiscale tree gives one array for each level.
-        tile = chunk_tile_size(data, y_dim, x_dim)
-        arrays = [data]
-        levels = [level_for(data, y_dim, x_dim, transform, tile)]
+        self._init_levels([data], [transform], crs=crs, dtype=dtype)
+
+    def _init_levels(
+        self,
+        arrays: list[xr.DataArray],
+        transforms: list[Affine],
+        *,
+        crs: CRS,
+        dtype: StorageType | None,
+    ) -> None:
+        """Set the levels of the source: an array and its transform for each level.
+
+        The arrays can be in any order, and they have the same dims and data type.
+        """
+        first = arrays[0]
+        y_dim, x_dim = spatial_dims(first)
+        self._dtype = None if dtype is None else _cast_type(first.dtype, dtype)
+
+        levels = [
+            level_for(
+                array,
+                y_dim,
+                x_dim,
+                transform,
+                chunk_tile_size(array, y_dim, x_dim),
+            )
+            for array, transform in zip(arrays, transforms, strict=True)
+        ]
         self._tileset = AffineTileset(levels, crs=crs)
 
         # The `z` of a tile is the index of its level in the tileset, which has the
@@ -186,8 +210,12 @@ class XarraySource(RasterSource["xr.DataArray"]):
         self._arrays = [arrays[levels.index(level)] for level in self._tileset.levels]
         self._y_dim = y_dim
         self._x_dim = x_dim
-        self._band_count = data.sizes[BAND_DIM] if data.ndim == 3 else None
-        self._loader = WindowLoader(use_async=data.chunks is None)
+        self._band_count = first.sizes[BAND_DIM] if first.ndim == 3 else None
+
+        # `load_async` would compute a level of dask on the event loop.
+        self._loader = WindowLoader(
+            use_async=all(array.chunks is None for array in arrays),
+        )
         self._name = f"xarray-{next(_SOURCE_NUMBERS)}"
 
         coarsest = self._tileset.levels[0]
