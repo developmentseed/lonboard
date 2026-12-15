@@ -15,7 +15,7 @@ from typing import (
 import numpy as np
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator
+    from collections.abc import Iterator, Sequence
 
     from numpy.typing import NDArray
     from raster_expr import Expr
@@ -29,7 +29,10 @@ T = TypeVar("T")
 """The type of a tile that a source fetches."""
 
 StorageType = Literal["int8", "int16", "int32", "uint8", "uint16", "uint32", "float32"]
-"""The data type of an array that the page can run an expression on."""
+"""A storage type of raster-expr: a data type that the array of an input of an expression has.
+
+A callback as `render` is Python code, and it can read a tile of any data type.
+"""
 
 
 @dataclass(frozen=True)
@@ -91,7 +94,8 @@ class RasterSource(ABC, Generic[T]):
 
     Index or unpack a source to get the parts of its array, such as the bands of a
     GeoTIFF: `red, green, blue, nir = source`, or `source[3]`. `source.to_expr()` is
-    the whole array.
+    the whole array. A source of several arrays, such as an `XarraySource` of a
+    Dataset, gives each array by its name: `source["air"]`.
 
     !!! warning
         Expressions are experimental. This API can change in a later version.
@@ -141,8 +145,8 @@ class RasterSource(ABC, Generic[T]):
         return len(self.to_expr())
 
     @abstractmethod
-    def _inputs(self) -> dict[str, Input]:
-        """Return each array of this source, as a program reads it, by its name."""
+    def _input(self, name: str) -> Input | None:
+        """Return the array of this name, as a program reads it, or `None` if this source gives no such array."""
 
     def _check_program(self, program: Program) -> None:
         """Raise a `ValueError` if `program` reads an array that this source does not give.
@@ -151,9 +155,8 @@ class RasterSource(ABC, Generic[T]):
         another name or other parts. The page would draw no tile for it, or wrong
         colors for another nodata value.
         """
-        arrays = self._inputs()
         for name, array in program.inputs.items():
-            given = arrays.get(name)
+            given = self._input(name)
             if given is None:
                 raise ValueError(
                     f'The expression reads the array "{name}", which this source does not give: the array of another source, or an input of rx.input. An expression of one layer reads the tiles of one source only.',
@@ -165,11 +168,33 @@ class RasterSource(ABC, Generic[T]):
 
     @abstractmethod
     async def _fetch_tile(self, x: int, y: int, z: int) -> T:
-        """Fetch the tile at column `x` and row `y` of the level `z` of the grid."""
+        """Fetch the tile at column `x` and row `y` of the level `z` of the grid, for a callback."""
 
     @abstractmethod
-    def _tile_arrays(self, tile: T) -> TileArrays:
-        """Return the arrays of a tile, in the order of the bytes of the input."""
+    async def _fetch_arrays(
+        self,
+        x: int,
+        y: int,
+        z: int,
+        names: Sequence[str],
+    ) -> TileArrays:
+        """Fetch the arrays of the names `names` of a tile, for an expression, and no other array.
+
+        The names are those of the inputs that the shader of the page reads, and
+        each array is in the order of the bytes of its input. An array with a mask
+        comes with its mask.
+
+        Raises:
+            ValueError: If this source gives no array of a name of `names`.
+
+        """
+
+
+def _no_array_err(name: str) -> ValueError:
+    """Return the error of a tile request for an array that the source does not give."""
+    return ValueError(
+        f'The page asks for the array "{name}" of a tile, which this source does not give',
+    )
 
 
 def _storage_type_of(dtype: np.dtype) -> StorageType | None:

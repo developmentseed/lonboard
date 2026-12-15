@@ -18,6 +18,7 @@ from test_raster_expression import (
     VIEW_STATE,
     canvas_image,
     color_matches,
+    count_requests,
     fetch,
     offset_on_map,
     open_source,
@@ -229,14 +230,7 @@ def test_a_move_runs_each_tile_once_with_no_upload_and_no_tile_request(
     source = open_source(path)
     threshold = rx.param(100.0)
     layer = threshold_layer(source, threshold)
-    requests = []
-    fetch_tile = layer._fetch_tile
-
-    async def count_and_fetch(x: int, y: int, z: int) -> Tile:
-        requests.append((x, y, z))
-        return await fetch_tile(x=x, y=y, z=z)
-
-    layer._fetch_tile = count_and_fetch
+    requests = count_requests(layer)
     shaders = []
     layer.observe(shaders.append, "_shader")
     slider = FloatSlider(value=100.0, min=0.0, max=255.0)

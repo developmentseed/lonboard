@@ -219,6 +219,14 @@ export class TileRunner {
   }
 
   /**
+   * The name of each array that the shader reads, in binding order. A new
+   * program of the runner reads the same arrays, so the names do not change.
+   */
+  get inputNames(): string[] {
+    return this.program.pipeline.inputs.map(({ name }) => name);
+  }
+
+  /**
    * Run the program on a tile, and put its color in two textures on `device`,
    * the device of deck.gl.
    *
