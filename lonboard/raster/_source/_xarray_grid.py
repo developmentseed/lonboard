@@ -1,21 +1,21 @@
-"""Build a `RasterLayer` from xarray data.
+"""The grid of an xarray `DataArray`: its dims, transform, CRS, tiles and loading.
 
-Everything here works over a list of levels, coarsest first, so one array and a
-multiscale pyramid share the same tile fetching.
+`XarraySource` builds its tileset with these functions. Each one takes one
+array, so the levels of a multiscale tree can use them too.
 """
 
 from __future__ import annotations
 
 import asyncio
 import math
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
 import numpy as np
 from pyproj import CRS
 from pyproj.transformer import Transformer
 
 from lonboard._geoarrow.ops import Bbox
-from lonboard.raster import AffineLevel, AffineTileset
+from lonboard.raster._models import AffineLevel
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Hashable
@@ -23,21 +23,53 @@ if TYPE_CHECKING:
     import xarray as xr
     from affine import Affine
 
-    from lonboard.layer._raster import FetchTile, RasterLayer, RenderTile
+
+BAND_DIM = "band"
+"""The name of the dim of the bands of a `(band, y, x)` array."""
 
 
 def spatial_dims(da: xr.DataArray) -> tuple[Hashable, Hashable]:
     """Return the `(y, x)` dims of `da`: its last two.
 
-    A leading band dim is allowed; anything more must be selected away first.
+    The dims of `da` are `(y, x)` or `(band, y, x)`. Each other dim must be
+    selected away first.
     """
-    if da.ndim not in (2, 3):
+    if not (da.ndim == 2 or (da.ndim == 3 and da.dims[0] == BAND_DIM)):
+        raise _dims_err(da)
+
+    y_dim, x_dim = da.dims[-2], da.dims[-1]
+    if _is_axis(da, y_dim, _LON_NAMES, "degrees_east") and _is_axis(
+        da,
+        x_dim,
+        _LAT_NAMES,
+        "degrees_north",
+    ):
         raise ValueError(
-            f"Expected a 2-D (y, x) or 3-D (band, y, x) DataArray, got {da.ndim} dims "
-            f"{tuple(da.dims)}. Select down with .isel() or .sel() first.",
+            f"The last two dims {(y_dim, x_dim)} look like (longitude, latitude); "
+            f"XarraySource expects (y, x). Transpose with "
+            f".transpose(..., {x_dim!r}, {y_dim!r}).",
         )
 
-    return da.dims[-2], da.dims[-1]
+    return y_dim, x_dim
+
+
+def _dims_err(da: xr.DataArray) -> ValueError:
+    """Return the error of an array whose dims are not `(y, x)` or `(band, y, x)`."""
+    message = (
+        "XarraySource takes a DataArray with the dims (y, x) or (band, y, x), and "
+        f"this one has the dims {tuple(da.dims)}."
+    )
+    others = [dim for dim in da.dims[:-2] if dim != BAND_DIM]
+    if BAND_DIM in da.dims[-2:]:
+        message += (
+            f" Put the dim {BAND_DIM!r} first, with .transpose({BAND_DIM!r}, ...)."
+        )
+    elif others:
+        message += (
+            f" Select one value of each other dim first, such as .isel({others[0]}=0)."
+        )
+
+    return ValueError(message)
 
 
 def _is_regular(values: np.ndarray, step: float) -> bool:
@@ -55,7 +87,7 @@ def _regular_step(da: xr.DataArray, dim: Hashable) -> float:
     """Return the spacing of the 1-D coordinate on `dim`; raise if it is missing or uneven."""
     if dim not in da.coords:
         raise ValueError(
-            f"Coordinate {dim!r} is missing. from_xarray needs 1-D coordinates on "
+            f"Coordinate {dim!r} is missing. XarraySource needs 1-D coordinates on "
             "the spatial dims; pass transform= to give the grid directly.",
         )
 
@@ -71,7 +103,7 @@ def _regular_step(da: xr.DataArray, dim: Hashable) -> float:
         diffs = np.diff(values.astype("f8"))
         raise ValueError(
             f"Coordinate {dim!r} is not evenly spaced (spacing ranges from "
-            f"{diffs.min()} to {diffs.max()}). from_xarray needs a regular grid; "
+            f"{diffs.min()} to {diffs.max()}). XarraySource needs a regular grid; "
             "pass transform= or resample.",
         )
 
@@ -194,15 +226,12 @@ def chunk_tile_size(
     da: xr.DataArray,
     y_dim: Hashable,
     x_dim: Hashable,
-    tile_size: int | None,
 ) -> tuple[int, int]:
     """Return `(tile_width, tile_height)` for `da`.
 
-    An explicit `tile_size` is used square. Otherwise a tile is a whole number
-    of chunks, at least 256 px; without chunks, or past 2048 px, it is 512 px.
+    A tile is a whole number of chunks, at least 256 px; without chunks, or
+    past 2048 px, it is 512 px.
     """
-    if tile_size is not None:
-        return tile_size, tile_size
 
     def from_chunk(dim: Hashable) -> int:
         chunk = _regular_chunk(da, dim)
@@ -288,90 +317,3 @@ class WindowLoader:
                 self.use_async = False
 
         return await asyncio.to_thread(window.load)
-
-
-def make_fetch_tile(
-    levels: list[xr.DataArray],
-    affine_levels: list[AffineLevel],
-    y_dim: Hashable,
-    x_dim: Hashable,
-    loader: WindowLoader,
-) -> FetchTile[xr.DataArray]:
-    """Return a `fetch_tile` that reads tile `(x, y)` of `levels[z]`."""
-
-    async def fetch_tile(x: int, y: int, z: int) -> xr.DataArray:
-        level = affine_levels[z]
-        window = levels[z].isel(
-            {
-                y_dim: slice(y * level.tile_height, (y + 1) * level.tile_height),
-                x_dim: slice(x * level.tile_width, (x + 1) * level.tile_width),
-            },
-        )
-        return await loader.load(window)
-
-    return fetch_tile
-
-
-def build_from_xarray(  # noqa: PLR0913
-    data: Any,
-    *,
-    render: RenderTile[xr.DataArray],
-    variable: str | None = None,  # noqa: ARG001
-    crs: Any = None,
-    transform: Affine | None = None,
-    tile_size: int | None = None,
-    **kwargs: Any,
-) -> RasterLayer[xr.DataArray]:
-    """Build a `RasterLayer` from a `DataArray`. See `RasterLayer.from_xarray`."""
-    import xarray as xr
-
-    from lonboard.layer._raster import RasterLayer
-    from lonboard.traits._raster import meters_per_unit
-
-    if not isinstance(data, xr.DataArray):
-        raise TypeError(
-            f"from_xarray expects an xarray.DataArray, got {type(data).__name__}",
-        )
-
-    da = data
-    y_dim, x_dim = spatial_dims(da)
-    if _is_axis(da, y_dim, _LON_NAMES, "degrees_east") and _is_axis(
-        da,
-        x_dim,
-        _LAT_NAMES,
-        "degrees_north",
-    ):
-        raise ValueError(
-            f"The last two dims {(y_dim, x_dim)} look like (longitude, latitude); "
-            f"from_xarray expects (y, x). Transpose with "
-            f".transpose(..., {x_dim!r}, {y_dim!r}).",
-        )
-    crs = CRS.from_user_input(crs) if crs is not None else find_crs(da)
-    if transform is None:
-        if crs.is_geographic:
-            da = roll_longitude(da, x_dim)
-        transform = coordinate_transform(da, y_dim, x_dim)
-
-    level = level_for(
-        da,
-        y_dim,
-        x_dim,
-        transform,
-        chunk_tile_size(da, y_dim, x_dim, tile_size),
-    )
-    bounds = wgs84_bounds(level, crs)
-    center = ((bounds.minx + bounds.maxx) / 2, (bounds.miny + bounds.maxy) / 2)
-    kwargs.setdefault(
-        "min_zoom",
-        default_min_zoom(level, meters_per_unit(crs), center[1]),
-    )
-
-    loader = WindowLoader(use_async=da.chunks is None)
-    return RasterLayer._from_tiles(  # noqa: SLF001
-        _tileset=AffineTileset([level], crs=crs),
-        _fetch_tile=make_fetch_tile([da], [level], y_dim, x_dim, loader),
-        _render_tile=render,
-        _bounds=bounds,
-        _center=center,
-        **kwargs,
-    )

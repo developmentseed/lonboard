@@ -1,6 +1,9 @@
+"""The grid of an xarray DataArray: dims, transform, CRS, tiles, zoom and loading."""
+
 from __future__ import annotations
 
 import asyncio
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 import pytest
@@ -9,9 +12,8 @@ from pyproj import CRS
 
 xr = pytest.importorskip("xarray")
 
-from lonboard import RasterLayer  # noqa: E402
-from lonboard._geoarrow.ops import Bbox  # noqa: E402
-from lonboard.layer._raster_xarray import (  # noqa: E402
+from lonboard.raster import AffineLevel  # noqa: E402
+from lonboard.raster._source._xarray_grid import (  # noqa: E402
     WindowLoader,
     chunk_tile_size,
     coordinate_transform,
@@ -22,18 +24,22 @@ from lonboard.layer._raster_xarray import (  # noqa: E402
     spatial_dims,
     wgs84_bounds,
 )
-from lonboard.raster import AffineLevel  # noqa: E402
+
+if TYPE_CHECKING:
+    from numpy.typing import ArrayLike
 
 
 def _da(  # noqa: PLR0913
-    lat,
-    lon,
+    lat: ArrayLike,
+    lon: ArrayLike,
     *,
-    dims=("lat", "lon"),
-    attrs=None,
-    lat_attrs=None,
-    lon_attrs=None,
-):
+    dims: tuple[str, str] = ("lat", "lon"),
+    attrs: dict[str, Any] | None = None,
+    lat_attrs: dict[str, Any] | None = None,
+    lon_attrs: dict[str, Any] | None = None,
+) -> xr.DataArray:
+    """Return a `float32` DataArray of zeros on the coordinates `lat` and `lon`."""
+    lat, lon = np.asarray(lat), np.asarray(lon)
     data = np.zeros((len(lat), len(lon)), dtype="f4")
     da = xr.DataArray(
         data,
@@ -55,7 +61,25 @@ def test_spatial_dims_are_last_two():
 
 def test_spatial_dims_rejects_four_dims():
     da = xr.DataArray(np.zeros((2, 3, 4, 5)), dims=("time", "band", "y", "x"))
-    with pytest.raises(ValueError, match=r"\.isel\(\)"):
+    with pytest.raises(ValueError, match=r"\.isel\(time=0\)"):
+        spatial_dims(da)
+
+
+def test_spatial_dims_rejects_a_first_dim_that_is_not_band():
+    da = xr.DataArray(np.zeros((2, 4, 5)), dims=("time", "y", "x"))
+    with pytest.raises(ValueError, match=r"\.isel\(time=0\)"):
+        spatial_dims(da)
+
+
+def test_spatial_dims_rejects_bands_after_the_spatial_dims():
+    da = xr.DataArray(np.zeros((4, 5, 3)), dims=("y", "x", "band"))
+    with pytest.raises(ValueError, match=r"\.transpose\('band', \.\.\.\)"):
+        spatial_dims(da)
+
+
+def test_spatial_dims_rejects_lon_lat_order():
+    da = _da([0.5, -0.5], [0.5, 1.5, 2.5]).transpose("lon", "lat")
+    with pytest.raises(ValueError, match="transpose"):
         spatial_dims(da)
 
 
@@ -93,6 +117,19 @@ def test_coordinate_transform_rejects_missing_coordinate():
     da = xr.DataArray(np.zeros((2, 2)), dims=("y", "x"))
     with pytest.raises(ValueError, match="'y'"):
         coordinate_transform(da, "y", "x")
+
+
+def test_coordinate_transform_accepts_float32_tenth_degree():
+    lat = (89.95 - np.arange(1800) * 0.1).astype("f4")
+    lon = (np.arange(3600) * 0.1 - 179.95).astype("f4")
+    da = xr.DataArray(
+        np.zeros((1800, 3600), "f4"),
+        coords={"lat": lat, "lon": lon},
+        dims=("lat", "lon"),
+    )
+    t = coordinate_transform(da, "lat", "lon")
+    assert t.a == pytest.approx(0.1, rel=1e-4)
+    assert t.c == pytest.approx(-180.0, abs=1e-3)
 
 
 def test_find_crs_geozarr_code():
@@ -142,24 +179,25 @@ def test_roll_longitude_noop():
     assert roll_longitude(da, "lon") is da
 
 
-def test_tile_size_explicit():
-    assert chunk_tile_size(_da([1.0, 0.0], [0.0, 1.0]), "lat", "lon", 1024) == (
-        1024,
-        1024,
-    )
+def test_roll_longitude_ignores_dim_without_coordinate():
+    da = xr.DataArray(np.arange(800).reshape(2, 400), dims=("y", "x"))
+    assert roll_longitude(da, "x") is da
+
+
+def test_roll_longitude_keeps_region_across_180():
+    # Centers 170.5..189.5: rolling would split the grid, so it is left alone.
+    da = _da(np.array([0.5, -0.5]), np.arange(170.5, 190.0, 1.0))
+    assert roll_longitude(da, "lon") is da
 
 
 def test_tile_size_without_chunks():
-    assert chunk_tile_size(_da([1.0, 0.0], [0.0, 1.0]), "lat", "lon", None) == (
-        512,
-        512,
-    )
+    assert chunk_tile_size(_da([1.0, 0.0], [0.0, 1.0]), "lat", "lon") == (512, 512)
 
 
 def test_tile_size_from_dask_chunks():
     dask = pytest.importorskip("dask.array")
     da = xr.DataArray(dask.zeros((400, 600), chunks=(300, 128)), dims=("y", "x"))
-    assert chunk_tile_size(da, "y", "x", None) == (256, 300)
+    assert chunk_tile_size(da, "y", "x") == (256, 300)
 
 
 def test_tile_size_irregular_dask_chunks_fall_back():
@@ -169,7 +207,7 @@ def test_tile_size_irregular_dask_chunks_fall_back():
         dims=("y", "x"),
     )
     # Irregular y chunks fall back to 512; the single regular x chunk is kept.
-    assert chunk_tile_size(da, "y", "x", None) == (600, 512)
+    assert chunk_tile_size(da, "y", "x") == (600, 512)
 
 
 def test_tile_size_from_zarr_store_chunks():
@@ -179,13 +217,13 @@ def test_tile_size_from_zarr_store_chunks():
     ds.to_zarr(store, encoding={"v": {"chunks": (4, 8)}})
     lazy = xr.open_zarr(store, chunks=None)["v"]
     # 8 px chunks become 256 px tiles (32 chunks); 4 px chunks likewise
-    assert chunk_tile_size(lazy, "y", "x", None) == (256, 256)
+    assert chunk_tile_size(lazy, "y", "x") == (256, 256)
 
 
 def test_tile_size_oversized_chunk_falls_back():
     dask = pytest.importorskip("dask.array")
     da = xr.DataArray(dask.zeros((4000, 4000), chunks=(4000, 512)), dims=("y", "x"))
-    assert chunk_tile_size(da, "y", "x", None) == (512, 512)
+    assert chunk_tile_size(da, "y", "x") == (512, 512)
 
 
 def test_level_for_sizes():
@@ -238,13 +276,13 @@ class _Stub:
         self.async_raises = async_raises
         self.calls: list[str] = []
 
-    async def load_async(self):
+    async def load_async(self) -> _Stub:
         self.calls.append("async")
         if self.async_raises:
             raise NotImplementedError
         return self
 
-    def load(self):
+    def load(self) -> _Stub:
         self.calls.append("sync")
         return self
 
@@ -270,140 +308,3 @@ def test_loader_thread_path_for_dask():
     stub = _Stub(async_raises=False)
     asyncio.run(loader.load(stub))
     assert stub.calls == ["sync"]
-
-
-def _no_render(tile: object) -> None:  # noqa: ARG001
-    return None
-
-
-def _global_da():
-    return _da(np.linspace(89.5, -89.5, 180), np.linspace(-179.5, 179.5, 360))
-
-
-def _global_layer(**kwargs: object):
-    return RasterLayer.from_xarray(_global_da(), render=_no_render, **kwargs)
-
-
-def test_from_xarray_state():
-    layer = _global_layer()
-    state = layer.get_state()
-    assert state["_tileset"] == [
-        {
-            "affine": [1.0, 0.0, -180.0, 0.0, -1.0, 90.0],
-            "arrayWidth": 360,
-            "arrayHeight": 180,
-            "tileWidth": 512,
-            "tileHeight": 512,
-            "mpu": pytest.approx(111319.4907932736),
-        },
-    ]
-    assert layer._crs.to_epsg() == 4326
-    assert layer.min_zoom == 0
-    assert layer._bbox == Bbox(-180.0, -90.0, 180.0, 90.0)
-
-
-def test_from_xarray_min_zoom_override():
-    assert _global_layer(min_zoom=4).min_zoom == 4
-
-
-def test_from_xarray_fetch_tile_whole_array_in_one_tile():
-    layer = _global_layer()
-    tile = asyncio.run(layer._fetch_tile(x=0, y=0, z=0))
-    assert tile.shape == (180, 360)
-
-
-def test_from_xarray_fetch_tile_windows():
-    layer = RasterLayer.from_xarray(
-        _global_da(),
-        render=_no_render,
-        tile_size=128,
-    )
-    assert layer._tileset.levels[0].tile_width == 128
-    edge = asyncio.run(layer._fetch_tile(x=2, y=1, z=0))
-    assert edge.shape == (52, 104)  # rows 128..180, cols 256..360
-    assert edge["lat"].values[0] == pytest.approx(89.5 - 128)
-
-
-def test_from_xarray_keeps_band_dim():
-    da = xr.DataArray(
-        np.zeros((3, 4, 6), "u1"),
-        coords={"y": [3.5, 2.5, 1.5, 0.5], "x": [0.5, 1.5, 2.5, 3.5, 4.5, 5.5]},
-        dims=("band", "y", "x"),
-    )
-    layer = RasterLayer.from_xarray(
-        da,
-        render=_no_render,
-        crs="EPSG:3857",
-        tile_size=4,
-    )
-    tile = asyncio.run(layer._fetch_tile(x=1, y=0, z=0))
-    assert tile.shape == (3, 4, 2)
-
-
-def test_from_xarray_explicit_transform_and_crs():
-    da = xr.DataArray(np.zeros((2, 2)), dims=("y", "x"))
-    transform = Affine(10, 0, 300000, 0, -10, 4100040)
-    layer = RasterLayer.from_xarray(
-        da,
-        render=_no_render,
-        crs="EPSG:32612",
-        transform=transform,
-    )
-    assert layer._tileset.levels[0].transform == transform
-
-
-def test_from_xarray_rolls_longitude():
-    da = _da(np.array([0.5, -0.5]), np.arange(0.5, 360.0, 1.0))
-    layer = RasterLayer.from_xarray(da, render=_no_render)
-    assert layer._tileset.levels[0].transform.c == -180.0
-
-
-def test_from_xarray_requires_xarray_dataarray():
-    with pytest.raises(TypeError, match="DataArray"):
-        RasterLayer.from_xarray(np.zeros((2, 2)), render=_no_render)
-
-
-def test_roll_longitude_ignores_dim_without_coordinate():
-    da = xr.DataArray(np.arange(800).reshape(2, 400), dims=("y", "x"))
-    assert roll_longitude(da, "x") is da
-
-
-def test_from_xarray_transform_disables_roll():
-    da = xr.DataArray(np.arange(800).reshape(2, 400), dims=("y", "x"))
-    layer = RasterLayer.from_xarray(
-        da,
-        render=_no_render,
-        crs="EPSG:4326",
-        transform=Affine(0.9, 0.0, -180.0, 0.0, -1.0, 1.0),
-    )
-    tile = asyncio.run(layer._fetch_tile(x=0, y=0, z=0))
-    assert tile.values[0, :3].tolist() == [0, 1, 2]
-
-
-def test_coordinate_transform_accepts_float32_tenth_degree():
-    lat = (89.95 - np.arange(1800) * 0.1).astype("f4")
-    lon = (np.arange(3600) * 0.1 - 179.95).astype("f4")
-    da = xr.DataArray(
-        np.zeros((1800, 3600), "f4"),
-        coords={"lat": lat, "lon": lon},
-        dims=("lat", "lon"),
-    )
-    t = coordinate_transform(da, "lat", "lon")
-    assert t.a == pytest.approx(0.1, rel=1e-4)
-    assert t.c == pytest.approx(-180.0, abs=1e-3)
-
-
-def test_roll_longitude_keeps_region_across_180():
-    # Centers 170.5..189.5: rolling would split the grid, so it is left alone.
-    da = _da(np.array([0.5, -0.5]), np.arange(170.5, 190.0, 1.0))
-    assert roll_longitude(da, "lon") is da
-
-
-def test_from_xarray_rejects_lon_lat_order():
-    da = _da(
-        np.array([0.5, -0.5]),
-        np.array([0.5, 1.5, 2.5]),
-        dims=("lat", "lon"),
-    ).transpose("lon", "lat")
-    with pytest.raises(ValueError, match="transpose"):
-        RasterLayer.from_xarray(da, render=_no_render, crs="EPSG:4326")

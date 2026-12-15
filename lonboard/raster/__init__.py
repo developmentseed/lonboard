@@ -6,7 +6,7 @@ from ._models import (
     EncodedImage,
 )
 from ._parameter import ParameterWidget
-from ._source import COGSource, RasterSource
+from ._source import COGSource, RasterSource, XarraySource
 
 __all__ = [
     "AffineLevel",
@@ -15,4 +15,5 @@ __all__ = [
     "EncodedImage",
     "ParameterWidget",
     "RasterSource",
+    "XarraySource",
 ]
