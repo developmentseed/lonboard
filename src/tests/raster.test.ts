@@ -30,7 +30,7 @@ describe("RasterModel affine levels", () => {
     expect(tileset!.projectedBounds).toEqual([-180, -90, 180, 90]);
   });
 
-  it("orders levels coarsest first and maps tile z back to the Python index", () => {
+  it("keeps the order of the levels of Python, which is coarsest first", () => {
     const fine: AffineTilesetLevelOptions = {
       ...LEVEL,
       affine: [0.5, 0, -180, 0, -0.5, 90],
@@ -39,16 +39,13 @@ describe("RasterModel affine levels", () => {
     };
     const model = new FakeWidgetModel({
       _crs: "EPSG:4326",
-      // Finest first, the opposite of what deck.gl-raster expects
-      _tileset: [fine, LEVEL],
+      _tileset: [LEVEL, fine],
     });
     const raster = new RasterModel(model.asWidgetModel(), vi.fn());
 
     const tileset = raster.affineTileset();
 
     expect(tileset!.levels.map((l) => l.matrixWidth)).toEqual([1, 2]);
-    expect(raster.pythonLevelIndex(0)).toBe(1);
-    expect(raster.pythonLevelIndex(1)).toBe(0);
   });
 
   it("returns null without levels", () => {
@@ -75,5 +72,32 @@ describe("RasterModel affine levels", () => {
     const second = raster.affineTileset();
     expect(second).not.toBe(first);
     expect(second!.levels[0].matrixWidth).toBe(2);
+  });
+});
+
+describe("RasterModel render of the other kind", () => {
+  // The text of a shader, which the model keeps and does not parse until a tile
+  // loads.
+  const SHADER = '{"wgsl": ""}';
+
+  it.each([
+    { from: "a callback", to: "a color", old: null, new: SHADER },
+    { from: "a color", to: "a callback", old: SHADER, new: null },
+  ])("loads its tiles again when $to follows $from", (change) => {
+    const model = new FakeWidgetModel({
+      _crs: "EPSG:4326",
+      _tileset: [LEVEL],
+      _shader: change.old,
+      _render_version: 0,
+      _parameters: {},
+    });
+    const raster = new RasterModel(model.asWidgetModel(), vi.fn());
+    const before = raster.layerProps().id;
+
+    // Python sends the shader and the version of `render` in one message.
+    model.set("_shader", change.new);
+    model.set("_render_version", 1);
+
+    expect(raster.layerProps().id).not.toBe(before);
   });
 });

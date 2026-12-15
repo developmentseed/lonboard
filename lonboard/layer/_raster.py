@@ -31,18 +31,15 @@ from lonboard.raster import (
     EncodedImage,
     ParameterWidget,
     RasterSource,
-    RasterTileset,
 )
 from lonboard.raster._drawing import Callback, Expression
-from lonboard.raster._source import TileArrays, _require_raster_expr
+from lonboard.raster._source import TileArrays
 from lonboard.traits import ProjectionTrait, RasterRenderTrait, RasterTilesetTrait
 
 if TYPE_CHECKING:
     import sys
     from collections.abc import Iterable
 
-    import xarray as xr
-    from affine import Affine
     from async_geotiff import GeoTIFF, Overview, Tile
     from async_pmtiles import PMTilesReader
     from numpy.typing import NDArray
@@ -91,7 +88,7 @@ class FetchTile(Protocol[Tile_co]):
 
 
 class RenderTile(Protocol[Tile_contra]):
-    """Protocol for the user-defined `render` callback of `from_geotiff` and `from_xarray`."""
+    """Protocol for the user-defined `render` callback of a layer."""
 
     def __call__(self, tile: Tile_contra) -> EncodedImage | None:
         """Render a tile.
@@ -314,8 +311,8 @@ class RasterLayer(BaseLayer, Generic[T]):
     _source: RasterSource[T] | None
     """The source of the layer, which `render` parses a color with.
 
-    `None` for a layer of `from_geotiff`, `from_pmtiles` or `from_xarray`, which draws
-    the images of a callback.
+    `None` for a layer of `from_geotiff` or `from_pmtiles`, which draws the images of
+    a callback.
     """
 
     _drawing: Expression | Callback
@@ -326,17 +323,23 @@ class RasterLayer(BaseLayer, Generic[T]):
         source: RasterSource[T],
         /,
         *,
-        render: Color,
+        render: Color | RenderTile[T],
         **kwargs: Unpack[RasterLayerKwargs],
     ) -> None:
-        """Create a RasterLayer that draws an expression of a source.
+        """Create a RasterLayer that draws a source.
 
-        Python compiles the expression to a shader, and the browser runs the shader
-        on the GPU for each tile, with
-        [WebGPU](https://developer.mozilla.org/en-US/docs/Web/API/WebGPU_API). The
-        tiles of the source go to the browser as they are, and the browser draws the
-        colors of the shader. The page of the map needs a browser with WebGPU, on
-        HTTPS or on `localhost`.
+        `render` draws each tile of the source in one of two ways:
+
+        - A color of [raster-expr](https://pypi.org/project/raster-expr/). Python
+          compiles the expression to a shader, and the browser runs the shader on
+          the GPU for each tile, with
+          [WebGPU](https://developer.mozilla.org/en-US/docs/Web/API/WebGPU_API). The
+          tiles of the source go to the browser as they are, and the browser draws
+          the colors of the shader. The page of the map needs a browser with WebGPU,
+          on HTTPS or on `localhost`.
+        - A callback, which renders each tile in Python as an
+          [EncodedImage][lonboard.raster.EncodedImage]. The browser draws the image.
+          This needs neither raster-expr nor WebGPU.
 
         !!! warning
             Expressions are experimental. This API can change in a later version.
@@ -359,31 +362,43 @@ class RasterLayer(BaseLayer, Generic[T]):
 
         Args:
             source: The data of the layer, such as a
-                [COGSource][lonboard.raster.COGSource].
+                [COGSource][lonboard.raster.COGSource] or an
+                [XarraySource][lonboard.raster.XarraySource].
 
         Keyword Args:
-            render: The color of each pixel: an expression of the bands of `source`
-                that ends in `rx.rgb` or `rx.rgba` of
-                [raster-expr](https://pypi.org/project/raster-expr/). Set
-                [`render`][lonboard.RasterLayer.render] later to draw another
-                expression.
-            kwargs: Other attributes of the layer, such as `opacity`.
+            render: The color of each pixel, or a callback that renders a tile.
+
+                A color is an expression of the bands of `source` that ends in
+                `rx.rgb` or `rx.rgba` of raster-expr.
+
+                A callback takes a tile of `source`, such as a
+                [Tile][async_geotiff.Tile] of a `COGSource` or a `DataArray` of an
+                `XarraySource`, and returns an
+                [EncodedImage][lonboard.raster.EncodedImage], or `None` for a tile
+                with nothing to draw.
+
+                Set [`render`][lonboard.RasterLayer.render] later to draw another
+                color, or another callback.
+            kwargs: Other attributes of the layer, such as `opacity`. A source can
+                give a default `min_zoom`, such as an `XarraySource` of one level of
+                small pixels.
 
         Raises:
             TypeError: If `source` is not a source, such as a `GeoTIFF` in place of a
                 `COGSource`.
-            TraitError: If `render` is not a color of `rx.rgb` or `rx.rgba`, or if it
-                reads an array that `source` does not give, such as the input of
-                another source.
-            ImportError: If raster-expr is not installed.
+            TraitError: If `render` is neither a color of `rx.rgb` or `rx.rgba` nor a
+                callback, or if a color reads an array that `source` does not give,
+                such as the input of another source.
+            ImportError: If `render` is not a callback and raster-expr is not
+                installed.
 
         """
         if not isinstance(source, RasterSource):
             raise TypeError(
-                f"RasterLayer takes a source, such as COGSource(geotiff), and not {type(source).__name__!r}",
+                f"RasterLayer takes a source, such as COGSource(geotiff) or XarraySource(data), and not {type(source).__name__!r}",
             )
 
-        _require_raster_expr()
+        kwargs.setdefault("min_zoom", source._min_zoom)
 
         # The trait `render` parses the color with the source, so the error of an
         # expression that does not fit its source comes at this line, before the
@@ -405,7 +420,7 @@ class RasterLayer(BaseLayer, Generic[T]):
     @staticmethod
     def _from_tiles(
         *,
-        _tileset: RasterTileset | None,
+        _tileset: AffineTileset | None,
         _fetch_tile: FetchTile[T],
         _render_tile: RenderTile[T],
         _bounds: Bbox | None = None,
@@ -415,11 +430,10 @@ class RasterLayer(BaseLayer, Generic[T]):
     ) -> RasterLayer[T]:
         """Make a layer that draws the images of a `render` callback.
 
-        `from_geotiff`, `from_pmtiles` and `from_xarray` make their layer with this
-        function.
+        `from_geotiff` and `from_pmtiles` make their layer with this function.
         """
         # A value that is not a tileset is left for the trait to reject.
-        if isinstance(_tileset, RasterTileset):
+        if isinstance(_tileset, AffineTileset):
             _crs = _tileset.crs
         elif _tileset is None and _crs is None:
             raise ValueError("Without a _tileset, _crs is required")
@@ -478,9 +492,10 @@ class RasterLayer(BaseLayer, Generic[T]):
                         program,
                         self._parameters.values(),
                     )
-                # A callback: Python renders each new tile with it.
+                # A callback: no shader, and Python renders each new tile with it.
+                # The widgets stay, for a later expression of their parameters.
                 case Callback():
-                    pass
+                    self._shader = None
 
             self._render_version += 1
 
@@ -699,8 +714,7 @@ class RasterLayer(BaseLayer, Generic[T]):
             A new RasterLayer instance.
 
         """
-        # Overviews are listed finest first; levels go coarsest first.
-        images: list[GeoTIFF | Overview] = [*reversed(geotiff.overviews), geotiff]
+        images: list[GeoTIFF | Overview] = [geotiff, *geotiff.overviews]
         levels = [
             AffineLevel(
                 transform=image.transform,
@@ -711,6 +725,11 @@ class RasterLayer(BaseLayer, Generic[T]):
             )
             for image in images
         ]
+        tileset = AffineTileset(levels, crs=geotiff.crs)
+
+        # The `z` of a tile is the index of its level in the tileset, which has
+        # the coarsest level first. So the images have the order of its levels.
+        images = [images[levels.index(level)] for level in tileset.levels]
 
         async def geotiff_fetch_tile(
             x: int,
@@ -728,7 +747,7 @@ class RasterLayer(BaseLayer, Generic[T]):
         )
 
         return RasterLayer._from_tiles(
-            _tileset=AffineTileset(levels, geotiff.crs),
+            _tileset=tileset,
             _fetch_tile=geotiff_fetch_tile,
             _render_tile=render,
             _bounds=Bbox(*wgs84_bounds),
@@ -736,73 +755,15 @@ class RasterLayer(BaseLayer, Generic[T]):
             **kwargs,
         )
 
-    @staticmethod
-    def from_xarray(  # noqa: PLR0913
-        data: xr.DataArray | xr.DataTree,
-        /,
-        *,
-        render: RenderTile[xr.DataArray],
-        variable: str | None = None,
-        crs: CRS | str | int | None = None,
-        transform: Affine | None = None,
-        tile_size: int | None = None,
-        **kwargs: Unpack[RasterLayerKwargs],
-    ) -> RasterLayer[xr.DataArray]:
-        """Create a RasterLayer from an xarray [`DataArray`][xarray.DataArray] or multiscale [`DataTree`][xarray.DataTree].
-
-        Each tile is read from the array in Python as the browser asks for it,
-        so the array may be in memory, dask-backed, or lazily opened from a
-        store such as Zarr. A `DataArray` is a single resolution level; a
-        `DataTree` opened from a GeoZarr multiscale group gives one level per
-        pyramid level, so zoomed-out views read the coarse levels.
-
-        **Example:**
-
-        ```py
-        import xarray as xr
-        from lonboard import Map, RasterLayer
-
-        da = xr.open_zarr("s3://bucket/data.zarr")["temperature"].isel(time=0)
-        layer = RasterLayer.from_xarray(da, render=render)
-        m = Map(layer)
-        ```
-
-        Args:
-            data: A `DataArray` with dims `(y, x)` or `(band, y, x)`, or a `DataTree` from [`xr.open_datatree`][xarray.open_datatree] whose root attrs follow the [zarr-conventions multiscales](https://github.com/zarr-conventions/multiscales) layout, with one child group per level. The last two dims are the spatial dims; select any others away with `.isel()` or `.sel()` first. The spatial coordinates must be 1-D and evenly spaced, unless a transform is given (`transform=` for a `DataArray`, `spatial:transform` on the layout items for a tree).
-
-        Keyword Args:
-            render: A callback that turns one loaded tile into an [EncodedImage][lonboard.raster.EncodedImage], or returns `None` for an empty tile. It receives a `DataArray` window of `data`, with its coordinates, of shape `(y, x)` or `(band, y, x)`; edge tiles are smaller than the tile size. Missing values are whatever xarray decoded, usually `NaN`; make them transparent in the image you return.
-            variable: For a `DataTree`, the data variable to draw in each level group; required when a group has more than one. Ignored for a `DataArray`.
-            crs: The coordinate reference system, as anything [pyproj.CRS.from_user_input][pyproj.crs.CRS.from_user_input] accepts. If omitted it is read from GeoZarr `proj:code`, `proj:wkt2` or `proj:projjson` attrs, or taken as `EPSG:4326` when the spatial dims are named like longitude and latitude or have degree units.
-            transform: The pixel-edge to CRS [`affine.Affine`](https://github.com/rasterio/affine) of a `DataArray`. If omitted it is computed from the spatial coordinates, which are cell centers. Not accepted for a `DataTree`.
-            tile_size: Pixels per tile side. If omitted, tiles follow the array's dask or Zarr chunks, as a whole number of chunks of at least 256 pixels, and are 512 pixels when there are no chunks.
-            kwargs: parameters passed on to `__init__`. `min_zoom` defaults to the viewport zoom below which one tile would cover less than a quarter of its size on screen, so zoomed-out views do not request every tile; pass it to override.
-
-        Returns:
-            A new RasterLayer instance.
-
-        """
-        from lonboard.layer._raster_xarray import build_from_xarray
-
-        return build_from_xarray(
-            data,
-            render=render,
-            variable=variable,
-            crs=crs,
-            transform=transform,
-            tile_size=tile_size,
-            **kwargs,
-        )
-
     _layer_type = t.Unicode("raster")
 
-    _tileset: RasterTileset | None = RasterTilesetTrait(
+    _tileset: AffineTileset | None = RasterTilesetTrait(
         allow_none=True,
         default_value=None,
     ).tag(sync=True)  # type: ignore
-    """The tile grid, as a [RasterTileset][lonboard.raster.RasterTileset].
+    """The tile grid, as an [AffineTileset][lonboard.raster.AffineTileset].
 
-    Its levels may be in any order; `fetch_tile` receives the index into
+    Its levels are coarsest first, and `fetch_tile` receives the index into
     `levels` as `z`. `None` means standard Web Mercator XYZ tiles, as PMTiles
     archives use.
     """
@@ -814,21 +775,27 @@ class RasterLayer(BaseLayer, Generic[T]):
 
     For a layer of a source, this is a color of `rx.rgb` or `rx.rgba` of
     [raster-expr](https://pypi.org/project/raster-expr/): an expression of the bands of
-    the source. Set a new color, and the map draws it at once. The browser runs the
-    new shader on the tiles that it has, with no new request to Python. Each tile
-    keeps its old colors until its new colors are ready.
+    the source, or a callback that renders each tile. Set a new color, and the map
+    draws it at once. The browser runs the new shader on the tiles that it has, with no
+    new request to Python. Each tile keeps its old colors until its new colors are
+    ready.
 
-    For a layer of [from_geotiff][lonboard.RasterLayer.from_geotiff],
-    [from_pmtiles][lonboard.RasterLayer.from_pmtiles] or
-    [from_xarray][lonboard.RasterLayer.from_xarray], this is the callback that
-    renders each tile. Set a new callback, and the browser asks Python for each tile
-    in view again, with the new callback.
+    For a layer of [from_geotiff][lonboard.RasterLayer.from_geotiff] or
+    [from_pmtiles][lonboard.RasterLayer.from_pmtiles], this is the callback that
+    renders each tile.
+
+    Set a new callback, and the browser asks Python for each tile in view again, with
+    the new callback. A layer of a source also takes a value of the other kind: a
+    callback after a color, or a color after a callback. The browser then loads each
+    tile in view again. The kind of `render` is normally chosen once, when the layer is
+    made.
 
     A value that the layer cannot draw raises a `TraitError` at the line of the
     assignment, and the layer keeps the value that it had. Such a value is a color
-    that reads an array that the source does not give, or a color for a layer of a
-    callback. If the browser cannot run the shader of a new color, the map shows the
-    error, and it keeps the old colors. `render` is then the new color.
+    that reads an array that the source does not give, or a color for a layer of
+    `from_geotiff` or `from_pmtiles`. If the browser cannot run the shader of a new
+    color, the map shows the error, and it keeps the old colors. `render` is then the
+    new color.
 
     !!! warning
         Expressions are experimental. This API can change in a later version.
