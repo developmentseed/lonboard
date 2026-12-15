@@ -9,6 +9,9 @@ from traitlets import TraitError
 
 from lonboard.traits._base import FixedErrorTraitType
 
+# `lonboard.raster` imports `lonboard.traits`. So a function of this module imports
+# from `lonboard.raster` at its call, and not here.
+
 if TYPE_CHECKING:
     from collections.abc import Callable
 
@@ -106,8 +109,6 @@ class RasterTilesetTrait(FixedErrorTraitType):
         self.tag(sync=True, to_json=serialize_tileset)
 
     def validate(self, obj: HasTraits | None, value: Any) -> Any:
-        # `lonboard.raster` imports `lonboard.traits`, so this module imports from
-        # it at the call, and not at the top.
         from lonboard.raster import AffineTileset
 
         # An `AffineTileset` checks its levels when it is made.
@@ -155,8 +156,6 @@ class RasterRenderTrait(FixedErrorTraitType):
         value: Any,
     ) -> Expression:
         """Parse a color into its program and its shader."""
-        # `lonboard.raster` imports `lonboard.traits`, so this module imports from
-        # it at the call, and not at the top.
         from lonboard.raster._drawing import Expression
         from lonboard.raster._source import _require_raster_expr
 

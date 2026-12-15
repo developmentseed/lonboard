@@ -14,9 +14,9 @@ from typing import TYPE_CHECKING, Any
 
 import numpy as np
 from pyproj import CRS
-from pyproj.transformer import Transformer
 
 from lonboard._geoarrow.ops import Bbox
+from lonboard._geoarrow.ops.reproject import TransformerFromCRS
 from lonboard.raster._models import AffineLevel
 
 if TYPE_CHECKING:
@@ -273,7 +273,7 @@ def wgs84_bounds(level: AffineLevel, crs: CRS) -> Bbox:
     ]
     xs = [c[0] for c in corners]
     ys = [c[1] for c in corners]
-    transformer = Transformer.from_crs(crs, "EPSG:4326", always_xy=True)
+    transformer = TransformerFromCRS(crs, "EPSG:4326", always_xy=True)
     return Bbox(*transformer.transform_bounds(min(xs), min(ys), max(xs), max(ys)))
 
 
