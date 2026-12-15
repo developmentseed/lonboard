@@ -29,7 +29,10 @@ T = TypeVar("T")
 """The type of a tile that a source fetches."""
 
 StorageType = Literal["int8", "int16", "int32", "uint8", "uint16", "uint32", "float32"]
-"""The data type of an array that the page can run an expression on."""
+"""A storage type of raster-expr: a data type that the array of an input of an expression has.
+
+A callback as `render` is Python code, and it can read a tile of any data type.
+"""
 
 
 @dataclass(frozen=True)
