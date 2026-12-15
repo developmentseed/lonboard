@@ -15,6 +15,7 @@ from lonboard.raster._source._base import (
     TileArrays,
     TileMask,
     _require_raster_expr,
+    _storage_type_of,
 )
 
 if TYPE_CHECKING:
@@ -119,26 +120,23 @@ class COGSource(RasterSource["Tile"]):
                     f"The GeoTIFF has the interleaving {other}, and a source reads only pixel and band interleaving",
                 )
 
-        # Overviews are listed finest first, and the grid has the coarsest level
-        # first.
-        self._images: list[GeoTIFF | Overview] = [
-            *reversed(geotiff.overviews),
-            geotiff,
+        images: list[GeoTIFF | Overview] = [geotiff, *geotiff.overviews]
+        levels = [
+            AffineLevel(
+                transform=image.transform,
+                width=image.width,
+                height=image.height,
+                tile_width=image.tile_width,
+                tile_height=image.tile_height,
+            )
+            for image in images
         ]
         self._has_mask = _has_mask(geotiff)
-        self._tileset = AffineTileset(
-            [
-                AffineLevel(
-                    transform=image.transform,
-                    width=image.width,
-                    height=image.height,
-                    tile_width=image.tile_width,
-                    tile_height=image.tile_height,
-                )
-                for image in self._images
-            ],
-            geotiff.crs,
-        )
+        self._tileset = AffineTileset(levels, crs=geotiff.crs)
+
+        # The `z` of a tile is the index of its level in the tileset, which has
+        # the coarsest level first. So the images have the order of its levels.
+        self._images = [images[levels.index(level)] for level in self._tileset.levels]
 
         transformer = Transformer.from_crs(geotiff.crs, "EPSG:4326", always_xy=True)
         min_x, min_y, max_x, max_y = transformer.transform_bounds(*geotiff.bounds)
@@ -254,14 +252,10 @@ def _storage_type(dtype: np.dtype | None) -> StorageType:
         ValueError: If a source does not read the data type.
 
     """
-    # The browser has no 64-bit float, so a source converts each tile to `float32`.
-    if dtype == np.float64:
-        return "float32"
+    storage_type = None if dtype is None else _storage_type_of(dtype)
+    if storage_type is None:
+        raise ValueError(
+            f"The GeoTIFF has the data type {dtype}, and a source reads only {', '.join(get_args(StorageType))}, and float64 as float32",
+        )
 
-    for storage_type in get_args(StorageType):
-        if dtype == storage_type:
-            return storage_type
-
-    raise ValueError(
-        f"The GeoTIFF has the data type {dtype}, and a source reads only {', '.join(get_args(StorageType))}, and float64 as float32",
-    )
+    return storage_type

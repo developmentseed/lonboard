@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import math
 from typing import TYPE_CHECKING, Any
 
 from pyproj import CRS
@@ -16,7 +15,7 @@ if TYPE_CHECKING:
     from traitlets.traitlets import HasTraits, TraitType
 
     from lonboard.layer import RasterLayer
-    from lonboard.raster import EncodedImage, RasterSource, RasterTileset
+    from lonboard.raster import AffineTileset, EncodedImage, RasterSource
     from lonboard.raster._drawing import Callback, Expression
 
 
@@ -61,19 +60,18 @@ class ProjectionTrait(FixedErrorTraitType):
 
 def meters_per_unit(crs: CRS) -> float:
     """Meters per horizontal CRS unit, as a TileMatrixSet's `metersPerUnit`."""
-    unit_name = crs.axis_info[0].unit_name
-    if unit_name == "metre":
-        return 1.0
-    if unit_name == "degree":
-        return 2 * math.pi * crs.ellipsoid.semi_major_metre / 360.0
-    if unit_name == "foot":
-        return 0.3048
-    if unit_name == "US survey foot":
-        return 0.30480060960121924
-    raise ValueError(f"Unsupported CRS unit {unit_name!r}")
+    # pyproj gives the size of the unit of an axis: in meters for a length, and
+    # in radians for an angle. So the name of the unit is not read, which a CRS
+    # from WKT can write in more than one way.
+    factor = crs.axis_info[0].unit_conversion_factor
+    if crs.is_geographic:
+        # One radian along the equator is the semi-major axis of the ellipsoid.
+        return factor * crs.ellipsoid.semi_major_metre
+
+    return factor
 
 
-def serialize_tileset(tileset: RasterTileset | None, _obj: Any) -> list[dict] | None:
+def serialize_tileset(tileset: AffineTileset | None, _obj: Any) -> list[dict] | None:
     """Serialize a tileset's levels as deck.gl-raster `AffineTilesetLevelOptions`."""
     if tileset is None:
         return None
@@ -95,9 +93,7 @@ def serialize_tileset(tileset: RasterTileset | None, _obj: Any) -> list[dict] | 
 class RasterTilesetTrait(FixedErrorTraitType):
     """Validation for a raster tile grid.
 
-    This allows as input any [RasterTileset][lonboard.raster.RasterTileset] with at
-    least one level, such as an [AffineTileset][lonboard.raster.AffineTileset] or a
-    [TileMatrixSetAdaptor][lonboard.raster.TileMatrixSetAdaptor].
+    This allows as input an [AffineTileset][lonboard.raster.AffineTileset].
     """
 
     def __init__(
@@ -112,20 +108,13 @@ class RasterTilesetTrait(FixedErrorTraitType):
     def validate(self, obj: HasTraits | None, value: Any) -> Any:
         # `lonboard.raster` imports `lonboard.traits`, so this module imports from
         # it at the call, and not at the top.
-        from lonboard.raster import AffineLevel, RasterTileset
+        from lonboard.raster import AffineTileset
 
-        if (
-            isinstance(value, RasterTileset)
-            and len(value.levels) > 0
-            and all(isinstance(level, AffineLevel) for level in value.levels)
-        ):
+        # An `AffineTileset` checks its levels when it is made.
+        if isinstance(value, AffineTileset):
             return value
 
-        return self.error(
-            obj,
-            value,
-            info="to be a RasterTileset with AffineLevel levels",
-        )
+        return self.error(obj, value, info="to be an AffineTileset")
 
 
 class RasterRenderTrait(FixedErrorTraitType):
@@ -134,9 +123,8 @@ class RasterRenderTrait(FixedErrorTraitType):
     This allows as input:
 
     - For a layer of a source, a color of `rx.rgb` or `rx.rgba` of raster-expr that
-      reads only the arrays of the source.
-    - For a layer of `from_geotiff`, `from_pmtiles` or `from_xarray`, a callback that
-      renders a tile.
+      reads only the arrays of the source, or a callback that renders a tile.
+    - For a layer of `from_geotiff` or `from_pmtiles`, a callback that renders a tile.
 
     The trait parses each value one time, with the layer, and keeps the result on the
     layer as `_drawing`. The observer of `render` sends it to the browser. traitlets
@@ -146,11 +134,14 @@ class RasterRenderTrait(FixedErrorTraitType):
 
     def validate(self, obj: RasterLayer, value: Any) -> Any:
         match obj._source:
-            # A layer of `from_geotiff`, `from_pmtiles` or `from_xarray` draws the images
-            # of a callback.
+            # A layer of `from_geotiff` or `from_pmtiles` draws the images of a
+            # callback.
             case None:
                 drawing = self._parse_callback(obj, value)
-            # A layer of a source draws an expression of the arrays of the source.
+            # A layer of a source draws the images of a callback, or an expression of
+            # the arrays of the source. A color of raster-expr is not callable.
+            case _ if callable(value):
+                drawing = self._parse_callback(obj, value)
             case source:
                 drawing = self._parse_color(obj, source, value)
 
@@ -164,15 +155,21 @@ class RasterRenderTrait(FixedErrorTraitType):
         value: Any,
     ) -> Expression:
         """Parse a color into its program and its shader."""
-        from raster_expr import Color
-        from raster_expr.client import Program
-
         # `lonboard.raster` imports `lonboard.traits`, so this module imports from
         # it at the call, and not at the top.
         from lonboard.raster._drawing import Expression
+        from lonboard.raster._source import _require_raster_expr
+
+        _require_raster_expr()
+        from raster_expr import Color
+        from raster_expr.client import Program
 
         if not isinstance(value, Color):
-            self.error(obj, value, info="a color of rx.rgb or rx.rgba")
+            self.error(
+                obj,
+                value,
+                info="a color of rx.rgb or rx.rgba, or a callback that renders a tile",
+            )
 
         # raster-expr refuses a color that it cannot compile, and the source refuses an
         # array that it does not give. Each error names its cause.

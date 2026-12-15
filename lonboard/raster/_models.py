@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any, Literal, Protocol, runtime_checkable
+from itertools import pairwise
+from typing import TYPE_CHECKING, Any, Literal
 
 from pyproj import CRS
 
@@ -81,56 +83,39 @@ class AffineLevel:
                 raise ValueError(f"{name} must be a positive int, got {value!r}")
 
 
-Bounds = tuple[float, float, float, float]
-"""`(min_x, min_y, max_x, max_y)` in a tileset's CRS."""
+def _pixel_size(level: AffineLevel) -> float:
+    """Return the size of a pixel of `level`, in the units of its CRS.
 
-
-def _level_bounds(level: AffineLevel) -> Bounds:
-    t = level.transform
-    corners = [
-        t * (0, 0),
-        t * (level.width, 0),
-        t * (0, level.height),
-        t * (level.width, level.height),
-    ]
-    xs = [c[0] for c in corners]
-    ys = [c[1] for c in corners]
-    return (min(xs), min(ys), max(xs), max(ys))
-
-
-@runtime_checkable
-class RasterTileset(Protocol):
-    """A tile grid in a source CRS.
-
-    Mirrors deck.gl-raster's `RasterTilesetDescriptor`, with the CRS in place
-    of its projection functions.
+    This is the geometric mean of the two edges of a pixel, as deck.gl-raster
+    measures a level, so it also orders levels whose pixels are not square.
     """
+    return math.sqrt(abs(level.transform.a * level.transform.e))
 
-    @property
-    def levels(self) -> Sequence[AffineLevel]:
-        """The resolution levels, in any order."""
-        ...
 
-    @property
-    def crs(self) -> CRS:
-        """The coordinate reference system of the levels."""
-        ...
+def _northing_is_first(tms: TileMatrixSet, crs: CRS) -> bool:
+    """Return whether `pointOfOrigin` of `tms` has its northing or its latitude first.
 
-    @property
-    def bounds(self) -> Bounds:
-        """`(min_x, min_y, max_x, max_y)` of the data in `crs`."""
-        ...
+    This is the rule of morecantile: the `orderedAxes` of the tile matrix set
+    where it has them, and the first axis of its CRS otherwise.
+    """
+    first_axis = tms.orderedAxes[0] if tms.orderedAxes else crs.axis_info[0].abbrev
+    return first_axis.upper() in {"Y", "LAT", "N"}
 
 
 @dataclass(frozen=True)
 class AffineTileset:
-    """A tileset whose levels are given as affine transforms.
+    """A tile grid in a source CRS, whose levels are given as affine transforms.
 
-    Mirrors deck.gl-raster's `AffineTileset`.
+    Mirrors deck.gl-raster's `AffineTileset`, with the CRS in place of its
+    projection functions.
     """
 
     levels: Sequence[AffineLevel]
-    """The resolution levels, in any order."""
+    """The resolution levels, coarsest first.
+
+    The constructor takes the levels in any order, and sorts them. The index of a
+    level in this order is the `z` of a tile.
+    """
 
     crs: CRS
     """The coordinate reference system of the levels."""
@@ -138,71 +123,65 @@ class AffineTileset:
     def __post_init__(self) -> None:
         if len(self.levels) == 0:
             raise ValueError("AffineTileset needs at least one level")
+
+        levels = sorted(self.levels, key=_pixel_size, reverse=True)
+        for coarser, finer in pairwise(levels):
+            if _pixel_size(coarser) == _pixel_size(finer):
+                raise ValueError(
+                    "AffineTileset needs levels of different pixel sizes to order "
+                    f"them, and two levels have the pixel size {_pixel_size(finer)}",
+                )
+
+        object.__setattr__(self, "levels", tuple(levels))
         if not isinstance(self.crs, CRS):
             object.__setattr__(self, "crs", CRS.from_user_input(self.crs))
 
-    @property
-    def bounds(self) -> Bounds:
-        """The union of the levels' arrays, in `crs`."""
-        boxes = [_level_bounds(level) for level in self.levels]
-        return (
-            min(b[0] for b in boxes),
-            min(b[1] for b in boxes),
-            max(b[2] for b in boxes),
-            max(b[3] for b in boxes),
-        )
+    @classmethod
+    def from_tms(cls, tms: TileMatrixSet) -> AffineTileset:
+        """Create a tileset from a morecantile `TileMatrixSet`, with one level per tile matrix.
 
+        Args:
+            tms: The tile matrix set.
 
-@dataclass(frozen=True)
-class TileMatrixSetAdaptor:
-    """A morecantile `TileMatrixSet` as a tileset, one level per tile matrix.
+        Raises:
+            ValueError: If a tile matrix has `variableMatrixWidths`, which an
+                affine level cannot describe.
 
-    Mirrors deck.gl-raster's `TileMatrixSetAdaptor`. Tile matrices with
-    `variableMatrixWidths` are not supported.
-    """
+        Returns:
+            A new AffineTileset instance.
 
-    tms: TileMatrixSet
-    """The tile matrix set."""
-
-    @property
-    def levels(self) -> Sequence[AffineLevel]:
-        """One level per tile matrix, in the tile matrix set's order."""
+        """
         from affine import Affine
 
+        crs = CRS.from_user_input(tms.crs.root)
+        northing_first = _northing_is_first(tms, crs)
         levels = []
-        for matrix in self.tms.tileMatrices:
+        for matrix in tms.tileMatrices:
             if matrix.variableMatrixWidths:
                 raise ValueError(
                     f"Tile matrix {matrix.id!r} has variableMatrixWidths, which an "
                     "affine level cannot describe",
                 )
-            x0, y0 = matrix.pointOfOrigin
+
+            # `pointOfOrigin` is in the axis order of the CRS.
+            first, second = matrix.pointOfOrigin
+            x0, y0 = (second, first) if northing_first else (first, second)
             sign = 1.0 if matrix.cornerOfOrigin == "bottomLeft" else -1.0
-            levels.append(
-                AffineLevel(
-                    transform=Affine(
-                        matrix.cellSize,
-                        0.0,
-                        x0,
-                        0.0,
-                        sign * matrix.cellSize,
-                        y0,
-                    ),
-                    width=matrix.matrixWidth * matrix.tileWidth,
-                    height=matrix.matrixHeight * matrix.tileHeight,
-                    tile_width=matrix.tileWidth,
-                    tile_height=matrix.tileHeight,
-                ),
+            transform = Affine(
+                matrix.cellSize,
+                0.0,
+                x0,
+                0.0,
+                sign * matrix.cellSize,
+                y0,
             )
-        return levels
+            level = AffineLevel(
+                transform=transform,
+                width=matrix.matrixWidth * matrix.tileWidth,
+                height=matrix.matrixHeight * matrix.tileHeight,
+                tile_width=matrix.tileWidth,
+                tile_height=matrix.tileHeight,
+            )
+            levels.append(level)
 
-    @property
-    def crs(self) -> CRS:
-        """The tile matrix set's CRS."""
-        return CRS.from_user_input(self.tms.crs.root)
-
-    @property
-    def bounds(self) -> Bounds:
-        """The tile matrix set's bounding box in its CRS."""
-        box = self.tms.xy_bbox
-        return (box.left, box.bottom, box.right, box.top)
+        return cls(levels, crs=crs)

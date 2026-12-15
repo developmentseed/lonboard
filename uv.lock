@@ -2563,7 +2563,7 @@ requires-dist = [
     { name = "shapely", marker = "extra == 'geopandas'", specifier = ">=2" },
     { name = "traitlets", specifier = ">=5.7.1" },
     { name = "typing-extensions", specifier = ">=4.12.0" },
-    { name = "xarray", marker = "extra == 'xarray'", specifier = ">=2025.1" },
+    { name = "xarray", marker = "extra == 'xarray'", specifier = ">=2025.8" },
 ]
 provides-extras = ["cli", "geopandas", "movingpandas", "geotiff", "raster", "xarray"]
 
@@ -2600,7 +2600,7 @@ dev = [
     { name = "sidecar", specifier = ">=0.7.0" },
     { name = "types-geopandas", specifier = ">=1.1.1.20250708" },
     { name = "types-shapely", specifier = ">=2.1.0.20250512" },
-    { name = "xarray", specifier = ">=2025.1" },
+    { name = "xarray", specifier = ">=2025.8" },
     { name = "zarr", specifier = ">=3" },
 ]
 docs = [
