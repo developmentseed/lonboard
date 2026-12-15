@@ -22,6 +22,22 @@ def test_meters_per_unit():
     assert meters_per_unit(CRS.from_epsg(2227)) == 0.30480060960121924
 
 
+def test_meters_per_unit_does_not_read_the_name_of_the_unit():
+    utm = CRS.from_epsg(32612).to_wkt()
+    assert utm.count('LENGTHUNIT["metre",1]') > 0
+    # A WKT can name the same unit in another way.
+    renamed = CRS.from_wkt(
+        utm.replace('LENGTHUNIT["metre",1]', 'LENGTHUNIT["meters",1]')
+    )
+    assert renamed.axis_info[0].unit_name == "meters"
+    assert meters_per_unit(renamed) == 1.0
+
+
+def test_meters_per_unit_of_a_unit_with_no_branch_of_its_own():
+    kilometres = CRS.from_proj4("+proj=utm +zone=12 +datum=WGS84 +units=km")
+    assert meters_per_unit(kilometres) == 1000.0
+
+
 def test_serialize_tileset_matches_deck_gl_raster_options():
     level = AffineLevel(
         Affine(10.0, 0.0, 300000.0, 0.0, 10.0, 3990240.0),  # south-up: e > 0
