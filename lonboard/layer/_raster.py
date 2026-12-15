@@ -34,7 +34,7 @@ from lonboard.raster import (
 )
 from lonboard.raster._drawing import Callback, Expression
 from lonboard.raster._source import TileArrays, _require_raster_expr
-from lonboard.traits import AffineTilesetTrait, ProjectionTrait, RasterRenderTrait
+from lonboard.traits import ProjectionTrait, RasterRenderTrait, RasterTilesetTrait
 
 if TYPE_CHECKING:
     import sys
@@ -738,7 +738,7 @@ class RasterLayer(BaseLayer, Generic[T]):
 
     _layer_type = t.Unicode("raster")
 
-    _tileset: AffineTileset | None = AffineTilesetTrait(
+    _tileset: AffineTileset | None = RasterTilesetTrait(
         allow_none=True,
         default_value=None,
     ).tag(sync=True)  # type: ignore

@@ -13,7 +13,7 @@ from ._h3 import H3Accessor
 from ._map import BasemapUrl, MapHeightTrait, ViewStateTrait
 from ._normal import NormalAccessor
 from ._point import PointAccessor
-from ._raster import AffineTilesetTrait, ProjectionTrait, RasterRenderTrait
+from ._raster import ProjectionTrait, RasterRenderTrait, RasterTilesetTrait
 from ._table import ArrowTableTrait
 from ._text import TextAccessor
 from ._timestamp import TimestampAccessor
@@ -21,7 +21,6 @@ from ._upstream_wrappers import Any, Bool, Enum, Float, Int, List, Tuple, Unicod
 
 __all__ = [
     "A5Accessor",
-    "AffineTilesetTrait",
     "Any",
     "ArrowTableTrait",
     "BasemapUrl",
@@ -42,6 +41,7 @@ __all__ = [
     "PointAccessor",
     "ProjectionTrait",
     "RasterRenderTrait",
+    "RasterTilesetTrait",
     "TextAccessor",
     "TimestampAccessor",
     "Tuple",

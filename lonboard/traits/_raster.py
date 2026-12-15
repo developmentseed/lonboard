@@ -90,7 +90,7 @@ def serialize_tileset(tileset: AffineTileset | None, _obj: Any) -> list[dict] | 
     ]
 
 
-class AffineTilesetTrait(FixedErrorTraitType):
+class RasterTilesetTrait(FixedErrorTraitType):
     """Validation for a raster tile grid.
 
     This allows as input an [AffineTileset][lonboard.raster.AffineTileset].

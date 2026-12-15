@@ -166,7 +166,7 @@ image and its overviews, and put the images in the order of its levels; the
 `geotiff` extra drops morecantile. The TiTiler example passes
 `AffineTileset.from_tms(tms)`.
 
-`AffineTilesetTrait` in `lonboard/traits/_raster.py` accepts an
+`RasterTilesetTrait` in `lonboard/traits/_raster.py` accepts an
 `AffineTileset` and serializes each level as `{affine,
 arrayWidth, arrayHeight, tileWidth, tileHeight, mpu}`, the exact field names
 of `AffineTilesetLevelOptions`, with `affine` as the first six coefficients
