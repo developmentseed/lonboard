@@ -54,10 +54,11 @@ jobs:
         run: |
           uv run playwright install chromium
 
-      # One worker for each core. The browser tests are most of the time of a
-      # run, and each worker has its own server on its own port.
+      # The browser tests are most of the time of a run, and each worker has its
+      # own server on its own port. A runner has 4 CPUs, and `-n auto` takes only
+      # its 2 physical cores.
       - name: Run tests
-        run: uv run pytest -n auto
+        run: uv run pytest -n 4
 
       # Ensure docs build without warnings
       - name: Check docs
