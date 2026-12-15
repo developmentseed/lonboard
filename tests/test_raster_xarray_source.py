@@ -340,6 +340,31 @@ def test_a_fill_value_that_xarray_decodes_is_nan_in_the_tile():
     assert np.isnan(array.data[0, 0])
 
 
+def test_the_fill_value_of_a_zarr_array_is_not_a_nodata_value():
+    zarr = pytest.importorskip("zarr")
+    store = zarr.storage.MemoryStore()
+    root = zarr.open_group(store, mode="w", zarr_format=3)
+    lat, lon = np.linspace(1.5, -1.5, 4), np.linspace(-3.5, 3.5, 8)
+    for name, values in {"lat": lat, "lon": lon}.items():
+        root.create_array(name, data=values, dimension_names=(name,))
+
+    # The second chunk is never stored, so its elements read as the fill value.
+    v = root.create_array(
+        "v",
+        shape=(4, 8),
+        chunks=(4, 4),
+        dtype="uint8",
+        fill_value=0,
+        dimension_names=("lat", "lon"),
+    )
+    v[:, :4] = np.arange(16, dtype="uint8").reshape(4, 4)
+    source = XarraySource(xr.open_zarr(store, consolidated=False, chunks=None)["v"])
+    [array] = first_tile_arrays(source).arrays
+
+    assert input_of(source).nodata is None
+    assert (array.data[0, 0], array.data[0, 4]) == (0, 0)
+
+
 # A layer of the source
 
 
