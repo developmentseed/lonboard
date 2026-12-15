@@ -132,7 +132,13 @@ def jupyter_lab(tmp_path_factory: pytest.TempPathFactory) -> Iterator[JupyterLab
             yield JupyterLab(url=f"http://localhost:{port}", token=token, root=root)
         finally:
             server.terminate()
-            server.wait(timeout=30)
+            try:
+                server.wait(timeout=30)
+            except subprocess.TimeoutExpired:
+                # JupyterLab can take longer to stop its kernels on a busy machine.
+                # The tests are over, so stop it at once.
+                server.kill()
+                server.wait()
 
 
 def _free_port() -> int:

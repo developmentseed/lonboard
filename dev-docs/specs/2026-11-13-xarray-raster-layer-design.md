@@ -2,13 +2,13 @@
 
 **Date:** 2026-11-13
 **PRs:** [#1357](https://github.com/developmentseed/lonboard/pull/1357) (step 1), [#1358](https://github.com/developmentseed/lonboard/pull/1358) (step 2), [#1359](https://github.com/developmentseed/lonboard/pull/1359) (step 3), [#1360](https://github.com/developmentseed/lonboard/pull/1360) (step 4).
-**Status:** Step 1 is implemented in #1357, which is merged. Step 2 is implemented in #1358, step 3 in #1359 and step 4 in #1360, in review. Steps 2 to 4 are the design that Kyle decided on 2026-12-14.
+**Status:** Step 1 is implemented in #1357, and step 2 in #1358, which are merged. Step 3 is implemented in #1359, and step 4 in #1360, in review. Steps 2 to 4 are the design that Kyle decided on 2026-12-14.
 **Scope:** Tile grids as affine levels, and `XarraySource` for `RasterLayer`. Not in scope: animation over extra dimensions, Zarr read in the browser, changes to deck.gl-raster.
 **Amended:** 2026-11-16: affine levels became the only grid (`_tile_matrix_set` removed), given as a tileset, and a level of a multiscale tree must be a group.
 **Amended:** 2026-12-11: the names of `main` after the layer of an expression: `render`, `RasterLayer._from_tiles` and `RasterSource._tileset`.
 **Amended:** 2026-12-14: checked again against #1357 at `e416775`. `AffineTileset.from_tms` replaces `TileMatrixSetAdaptor` ("Let's prefer this to a new `TileMatrixSetAdaptor` public object"), a tileset has no `bounds`, and Python sorts the levels. `XarraySource` replaces `from_xarray`, so drawing data pixels on the GPU, a non-goal on 2026-11-13, is in scope.
 **Amended:** 2026-12-15: #1358 implements step 2. `XarraySource` takes `crs`, `transform` and `dtype`, and no `tile_size`: a tile follows the chunks of the array. The dims are `(y, x)` or `(band, y, x)`, with the dim of the bands named `band`, and NaN and `_FillValue` have the strict form of step 2 until Kyle decides.
-**Amended:** 2026-12-15: #1359 implements step 3 as a class method, `XarraySource.from_datatree(tree, variable=...)`, beside the constructor of a `DataArray`, and not as a `DataTree` in the constructor. Its `variable` is required, and it has no `transform=`, because each level has its transform in the tree. The form of the input is open for Kyle (step 3).
+**Amended:** 2026-12-15: #1359 implements step 3. `XarraySource` takes a `Dataset` too, and a source of a `Dataset` or of a tree has an array for each variable, which `source["name"]` gives, as Kyle asked in the review of #1358. A tile of an expression reads only the arrays that the shader of the page reads. A tree is a class method, `XarraySource.from_datatree(tree)`, with no `transform=`, because each level has its transform in the tree. Whether a tree stays a class method is open for Kyle (step 3).
 
 Updates the April design in [#1179](https://github.com/developmentseed/lonboard/pull/1179). Its reasoning on why Python fetches still
 holds. Its architecture section is replaced by this document. `RasterTileLayer`
@@ -24,10 +24,10 @@ layer = RasterLayer(source, render=color)        # a color of raster-expr
 layer = RasterLayer(source, render=render_tile)  # a Python callback
 ```
 
-A 2-D `(y, x)` `xarray.DataArray` on a regular grid, or a `DataTree` that
-holds a GeoZarr multiscale pyramid, becomes a `RasterSource`, as a COG does
-with `COGSource`. The browser asks for a tile, Python reads that window, and
-`render` draws it in one of two ways:
+A 2-D `(y, x)` `xarray.DataArray` on a regular grid, a `Dataset` of such
+arrays, or a `DataTree` that holds a GeoZarr multiscale pyramid, becomes a
+`RasterSource`, as a COG does with `COGSource`. The browser asks for a tile,
+Python reads that window, and `render` draws it in one of two ways:
 
 - **A color of raster-expr**, such as `rx.rgb(...)`. Python sends the arrays
   of the tile, and the GPU draws the color. This needs WebGPU and the
@@ -363,56 +363,125 @@ color and through a callback, and the browser test of
 `tests/ui/test_raster_render.py` draws a new value of `render` of the other
 kind, in each direction.
 
-### Step 3: multiscale `DataTree`
+### Step 3: a `Dataset`, and a multiscale `DataTree`
 
 #1359 implements this step.
 
-`XarraySource.from_datatree` makes a source of a `DataTree` opened with
-`xr.open_datatree(store, engine="zarr")` from a GeoZarr multiscale group, the
-layout deck.gl-zarr's `ZarrSource` reads (checked on 2026-11-13 against
-`@developmentseed/geozarr` 0.10 and a store built by hand): the root group's
-attrs hold `spatial:dimensions`, `proj:*` and `multiscales.layout`, a
-finest-first list of items with an `asset` (the child group's path) and
-optional `spatial:transform` and `spatial:shape`; each child group holds the
-variable at that resolution with its own coordinates and chunks. Checked again
-on a store built in memory: the root's attrs and children come through, and
-each level's `encoding["preferred_chunks"]` is the store's chunking.
+Kyle's words, on the review of #1358, of the example `kelvin =
+source.to_expr()`: "Same as the `COGSource` I don't want to have a manual
+`to_expr`. Can we allow indexing into `XarraySource`?", and "I kinda imagined it
+would be `ds = xr.tutorial.open_dataset("air_temperature").isel(time=0)` /
+`source = XarraySource(ds)` / `air_temp = source["air"]` — But I suppose that would
+fetch all variables for each data chunk loaded?" After the answer that a source
+reads only the variables of an expression: "So `XarraySource` would kinda be like a
+`dict` where every variable is its own key?", and of `from_datatree(tree)["DEM"]`
+in place of `variable="DEM"`: "I like that".
 
-Each layout item's `asset` names a child group, and the level's array is the
-data variable `variable` of the group, which the caller names. The array-based
-form the convention also allows (bare arrays as levels) cannot be opened by
-xarray when the levels share dimension names, because a Dataset cannot hold
-two sizes for one dimension, so it is left to a reader of Zarr (see "Later
-steps"), and an asset that names an array raises an error. The levels are
-those DataArrays in the order of the `AffineTileset`, coarsest first by pixel
-size. Each level's transform is the layout item's `spatial:transform` if
-present, else from its coordinates as for a single array; a level with neither
-is an error naming both. A `spatial:transform` is six numbers of the
-registration `"pixel"`. Tile size comes from each level's own chunks. The CRS
-is `crs=`, else the GeoZarr finder on the root's attrs (the DEM has
-`proj:code`), else on the attrs of the group of the first level of the layout,
-else the finders on the array of that level. `from_datatree` has no
-`transform=`, its levels must have the same dims, bands, data type and fill
-values, and the longitude roll is for a single `DataArray` only. Everything
-after that, `_fetch_tile`, loading, bounds and `min_zoom`, is the single-array
-code over a longer list: both constructors end in `_init_levels`. A tree with
+**A `Dataset`.** `XarraySource(ds)` has an array for each data variable with the
+dims `(y, x)` or `(band, y, x)`, and `source["air"]` is the expression of the
+variable `air`. A band is an index of that expression: `source["rgb"][0]`.
+`"air" in source` says whether the source has the variable. The variables of a
+source are on one grid: a data variable with two dims or more must end with the
+spatial dims of the others, and a data variable with fewer dims is not a variable
+of the source, such as a grid mapping that xarray decodes as a data variable. Two
+grids, another dim such as `time`, and a name that is not a string raise a
+`ValueError` that says what to select. The `crs`, `transform` and `dtype` of the
+constructor apply to each array: one grid has one CRS and one transform, and
+`dtype` casts each array. The CRS comes from `crs=`, else from the GeoZarr attrs
+of the Dataset, else from each variable as for a `DataArray`, and two variables of
+two CRSs raise an error. A tile is a whole number of chunks of the first variable.
+
+**A `DataArray`** keeps the form of step 2: one array, which `to_expr()` gives,
+with its bands by index and by unpacking. A `(y, x)` `DataArray` still needs
+`to_expr()`, because raster-expr refuses an index of a `(y, x)` input. The class
+docstring shows the form of a `Dataset`, so its example has no `to_expr()`.
+
+One class holds the two forms: a private union of `_OneArray` and `_Variables`,
+which the type of the data chooses. Each call of one form raises a `TypeError` on
+the other form that names the call that it has: `to_expr()`, `source[0]`,
+unpacking and `len()` on a source of a `Dataset` name `source['air']`, and
+`source["air"]` on a source of a `DataArray` names `XarraySource(ds)`. Inside, the
+level of a `DataArray` is a `Dataset` of its one array, so the code of the tiles is
+one code. `XarraySource` is generic in the tile of a callback, a `DataArray` or a
+`Dataset`, with an overload of `__init__` for each, so a type checker sees a
+callback of the wrong type.
+
+**What a layer asks of a source.** A tile of an expression has only the arrays
+that the shader reads. The page names them in the request of the tile, from the
+inputs of the shader of its runner, so the reply fits that shader also when
+`render` changes while the request is in flight. `RasterSource._fetch_arrays(x, y,
+z, names)` replaces `_tile_arrays` of step 2: `XarraySource` loads the window of
+the named variables only, and `COGSource` fetches its tile as before.
+`RasterSource._input(name)` replaces `_inputs()`, so a program is checked against
+the arrays that it reads, and a variable that the browser does not read, such as
+`int64`, does not stop an expression of the other variables.
+
+**A callback** gets the window of the data: a `DataArray` for a source of a
+`DataArray`, and a `Dataset` of each variable for a source of a `Dataset` or of a
+tree. Python loads the window off the event loop before the callback runs, as in
+step 2, because a callback that loads a lazy window would block the loop. So a
+callback reads each variable of the window. To load fewer, the user selects the
+variables first, such as `ds[["air"]]`.
+
+**A tree.** `XarraySource.from_datatree(tree)` makes a source of a `DataTree`
+opened with `xr.open_datatree(store, engine="zarr")` from a GeoZarr multiscale
+group, the layout deck.gl-zarr's `ZarrSource` reads (checked on 2026-11-13
+against `@developmentseed/geozarr` 0.10 and a store built by hand): the root
+group's attrs hold `spatial:dimensions`, `proj:*` and `multiscales.layout`, a
+finest-first list of items with an `asset` (the child group's path) and optional
+`spatial:transform` and `spatial:shape`; each child group holds the variables at
+that resolution with their own coordinates and chunks. Checked again on a store
+built in memory: the root's attrs and children come through, and each level's
+`encoding["preferred_chunks"]` is the store's chunking.
+
+Each layout item's `asset` names a child group, and the variables of a level are
+those of the `Dataset` of the group, by the rule of a `Dataset`. Each level has
+the variables of the others, with the same dims, bands, data type and missing
+values. The array-based form the convention also allows (bare arrays as levels)
+cannot be opened by xarray when the levels share dimension names, because a
+Dataset cannot hold two sizes for one dimension, so it is left to a reader of Zarr
+(see "Later steps"), and an asset that names an array raises an error. The levels
+are those Datasets in the order of the `AffineTileset`, coarsest first by pixel
+size. Each level's transform is the layout item's `spatial:transform` if present,
+else from its coordinates as for a `Dataset`; a level with neither is an error
+naming both. A `spatial:transform` is six numbers of the registration `"pixel"`.
+Tile size comes from each level's own chunks. The CRS is `crs=`, else the GeoZarr
+finder on the root's attrs (the DEM has `proj:code`), else the CRS of the group of
+the first level of the layout, as for a `Dataset`. `from_datatree` has no
+`transform=`, and the longitude roll is for a `Dataset` and a `DataArray` only.
+Everything after that, the tiles, loading, bounds and `min_zoom`, is the code of a
+`Dataset` over a longer list: both constructors end in `_init_levels`. A tree with
 no `multiscales` attr is an error naming the convention.
 
 Open questions for Kyle:
 
-- The form of the input: a class method beside the constructor, or one
-  constructor that takes a `DataArray` or a `DataTree`, with `variable=` for a
-  tree only and `transform=` for an array only. #1359 builds the class method.
-- #1359 builds the other choices of a tree in the strict form, until Kyle
-  decides: `variable` is required, the levels agree on dims, bands, data type
-  and fill values, and a `spatial:transform` has the registration `"pixel"`.
+- The form of a tree: the class method `from_datatree(tree)`, or a `DataTree` in
+  the constructor. With the `Dataset` in the constructor, the constructor would
+  then take each of the three, and `transform=` would be refused for a tree.
+- How much of a `dict` a source of a `Dataset` is. #1359 builds `source["name"]`
+  and `"name" in source`. `keys()`, iteration and `len()` over the names are not
+  built: iteration of a source of a `DataArray` gives its bands, as for a
+  `COGSource`, and iteration of the other form would give names.
+- Whether a named `DataArray` answers to its name, so that `XarraySource(da)
+  ["air"]` is `XarraySource(da).to_expr()`. #1359 refuses it.
+- `dtype` for each variable, such as `dtype={"counts": "int32"}`, as
+  `DataFrame.astype` takes. #1359 builds one `dtype` for each array.
+- #1359 builds the other choices in the strict form, until Kyle decides: a
+  variable on another grid is refused and not skipped, the levels of a tree agree
+  on their variables, and a `spatial:transform` has the registration `"pixel"`.
 
-Tests, in `tests/test_raster_xarray_datatree.py` of #1359: trees of two levels
-built in memory and in a Zarr store in memory; level order, per-level
-transforms from coordinates and from `spatial:transform`, tile sizes from
-chunks, the CRS rules, each error, and a `_fetch_tile` at each level. The
-browser test of `tests/ui/test_raster_xarray.py` checks that the map draws
-the coarse level of a tree at zoom 1, and its fine level at zoom 4.
+Tests: the tests of a `Dataset` are in `tests/test_raster_xarray_dataset.py`:
+the variables, the calls of each form, the data types, the CRS, and the tiles. One
+test opens a Zarr store in memory that keeps the key of each read, and a tile of an
+expression of one variable reads the chunks of that variable only. The tests of a
+tree are in `tests/test_raster_xarray_datatree.py`: trees of two levels built in
+memory and in a Zarr store in memory; level order, per-level transforms from
+coordinates and from `spatial:transform`, tile sizes from chunks, the CRS rules,
+each error, and a tile at each level. The browser test of
+`tests/ui/test_raster_xarray.py` checks that the map draws the coarse level of a
+tree at zoom 1, and its fine level at zoom 4. Each browser test of an expression
+checks the request that names the arrays: without the names, Python replies with
+an error and the page draws no tile.
 
 ### Step 4: example notebook and docs page
 
@@ -434,7 +503,8 @@ coordinates, a CF `spatial_ref` coordinate, and its own chunking (chunks of
 362 by 362 in shards of 1448 by 1448 at level 0, which is 262913 by 636928
 pixels; the coarsest level is one chunk). It exercises every rule in steps 2
 and 3 without a CF finder: `proj:code` at the root, transform from
-coordinates, tiles from chunks, `variable=` because each group has four.
+coordinates, tiles from chunks, and a variable by its name because each group has
+four.
 
 The notebook draws `DEM` with a color of raster-expr:
 `rx.colormap(Normalize(vmin=0.0, vmax=4000.0)(band), table=table)`, with
@@ -476,7 +546,10 @@ NaN and `_FillValue` transparent.
 `zarr.Array` or group with the same levels, using GeoZarr
 `spatial:transform` and `proj:code` attrs for the grid, `arr.chunks` for
 tile size, and `AsyncArray.getitem` for a native async read. Whether it is a
-source too is open.
+source too is open. Decided by Kyle on 2026-12-15: "when we have a direct Zarr
+source that source should support either Zarr-python or Zarrista arrays".
+[Zarrista](https://github.com/developmentseed/zarrista) is a low-level Zarr API
+for Python, which binds to the Rust crate zarrs. Nothing is built for it yet.
 
 **Zoom notice.** A small overlay in the widget when the view is below the
 layer's `min_zoom`, like deck.gl-raster's example `ZoomNotice`.

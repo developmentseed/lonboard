@@ -175,8 +175,9 @@ def test_a_tree_draws_the_level_of_the_zoom_of_the_map(page_session):
     which level the map draws at a zoom. The two zooms need one page, so they are one
     test.
     """
-    source = XarraySource.from_datatree(two_level_tree(), variable="v")
-    layer = RasterLayer(source, render=render_of_kind(source, "color"))
+    source = XarraySource.from_datatree(two_level_tree())
+    red, green, blue = source["v"]
+    layer = RasterLayer(source, render=rx.rgb(red, green, blue))
     m, canvas = show(page_session, layer, VIEW_STATE)
     coarse, fine = LEVEL_COLORS.values()
 
