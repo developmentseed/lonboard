@@ -27,7 +27,7 @@ def test_meters_per_unit_does_not_read_the_name_of_the_unit():
     assert utm.count('LENGTHUNIT["metre",1]') > 0
     # A WKT can name the same unit in another way.
     renamed = CRS.from_wkt(
-        utm.replace('LENGTHUNIT["metre",1]', 'LENGTHUNIT["meters",1]')
+        utm.replace('LENGTHUNIT["metre",1]', 'LENGTHUNIT["meters",1]'),
     )
     assert renamed.axis_info[0].unit_name == "meters"
     assert meters_per_unit(renamed) == 1.0

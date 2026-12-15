@@ -745,7 +745,7 @@ class RasterLayer(BaseLayer, Generic[T]):
     ).tag(sync=True)  # type: ignore
     """The tile grid, as a [RasterTileset][lonboard.raster.RasterTileset].
 
-    Its levels may be in any order; `fetch_tile` receives the index into
+    Its levels are coarsest first, and `fetch_tile` receives the index into
     `levels` as `z`. `None` means standard Web Mercator XYZ tiles, as PMTiles
     archives use.
     """
