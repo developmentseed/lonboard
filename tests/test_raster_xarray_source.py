@@ -13,12 +13,15 @@ import raster_expr as rx
 from affine import Affine
 from raster_expr.client import Input, Program
 
-xr = pytest.importorskip("xarray")
+if TYPE_CHECKING:
+    import xarray as xr
+else:
+    xr = pytest.importorskip("xarray")
 
-from lonboard import RasterLayer  # noqa: E402
-from lonboard._geoarrow.ops import Bbox  # noqa: E402
-from lonboard.raster import EncodedImage, XarraySource  # noqa: E402
-from tests.test_raster_source import reply_of_first_tile  # noqa: E402
+from lonboard import RasterLayer
+from lonboard._geoarrow.ops import Bbox
+from lonboard.raster import EncodedImage, XarraySource
+from tests.test_raster_source import reply_of_first_tile
 
 if TYPE_CHECKING:
     from lonboard.raster._source._base import TileArrays
@@ -132,12 +135,12 @@ def test_a_transform_disables_the_roll():
 
 def test_a_value_that_is_not_a_data_array_is_refused():
     with pytest.raises(TypeError, match="DataArray"):
-        XarraySource(np.zeros((2, 2)))
+        XarraySource(np.zeros((2, 2)))  # type: ignore[arg-type]
 
 
 def test_a_dataset_is_refused_with_how_to_select_a_variable():
     with pytest.raises(TypeError, match=r"ds\['name'\]"):
-        XarraySource(global_da().to_dataset(name="v"))
+        XarraySource(global_da().to_dataset(name="v"))  # type: ignore[arg-type]
 
 
 def test_a_dim_other_than_band_is_refused_with_how_to_select_it():
@@ -388,7 +391,7 @@ def test_a_source_with_no_xarray_says_how_to_install_it(monkeypatch):
     monkeypatch.setitem(sys.modules, "xarray", None)
 
     with pytest.raises(ImportError, match=r"pip install 'lonboard\[xarray\]'"):
-        XarraySource(np.zeros((2, 2)))
+        XarraySource(np.zeros((2, 2)))  # type: ignore[arg-type]
 
 
 def test_lonboard_imports_with_no_xarray():

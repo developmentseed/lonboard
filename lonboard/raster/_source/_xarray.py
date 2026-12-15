@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import itertools
 import math
-from typing import TYPE_CHECKING, Any, get_args
+from typing import TYPE_CHECKING, Any, Literal, get_args
 
 import numpy as np
 from pyproj import CRS
@@ -35,7 +35,7 @@ if TYPE_CHECKING:
 
     import xarray as xr
     from affine import Affine
-    from raster_expr import Expr
+    from raster_expr import Expr, TileAxis
     from raster_expr.client import Input
 
 
@@ -167,7 +167,9 @@ class XarraySource(RasterSource["xr.DataArray"]):
 
         y_dim, x_dim = spatial_dims(data)
         crs = CRS.from_user_input(crs) if crs is not None else find_crs(data)
-        self._dtype = None if dtype is None else _cast_type(data.dtype, dtype)
+        self._dtype: StorageType | None = (
+            None if dtype is None else _cast_type(data.dtype, dtype)
+        )
 
         # A transform places the array, and its coordinates are not read.
         if transform is None:
@@ -222,7 +224,7 @@ class XarraySource(RasterSource["xr.DataArray"]):
         import raster_expr as rx
 
         storage_type = self._storage_type()
-        dims = [("y", rx.Y), ("x", rx.X)]
+        dims: list[tuple[str, TileAxis | int]] = [("y", rx.Y), ("x", rx.X)]
         if self._band_count is not None:
             dims = [("band", self._band_count), *dims]
 
@@ -259,7 +261,9 @@ class XarraySource(RasterSource["xr.DataArray"]):
         # of a tile, such as of `float64` to `float32`, or of big-endian data to
         # the byte order of the machine, is a copy.
         data = np.ascontiguousarray(values, dtype=storage_type)
-        axes = ("y", "x") if self._band_count is None else (self._band_count, "y", "x")
+        axes: tuple[int | Literal["y", "x"], ...] = ("y", "x")
+        if self._band_count is not None:
+            axes = (self._band_count, "y", "x")
         array = TileArray(name=self._name, data=data, axes=axes)
         return TileArrays(
             width=tile.sizes[self._x_dim],

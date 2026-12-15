@@ -15,15 +15,17 @@ from test_raster_expression import color_matches, pixel_at, show
 from lonboard import RasterLayer
 from lonboard.raster import EncodedImage, XarraySource
 
-xr = pytest.importorskip("xarray")
-pytest.importorskip("dask")
-
 if TYPE_CHECKING:
+    import xarray as xr
     from playwright.sync_api import Locator, Page
+else:
+    xr = pytest.importorskip("xarray")
+
+pytest.importorskip("dask")
 
 # At zoom 1, the map of 500 pixels shows the globe from about 65 degrees south to
 # 65 degrees north.
-VIEW_STATE = {"longitude": 0, "latitude": 0, "zoom": 1}
+VIEW_STATE = {"longitude": 0.0, "latitude": 0.0, "zoom": 1.0}
 
 ZONE_COLORS = {
     55.0: (200, 0, 80),
