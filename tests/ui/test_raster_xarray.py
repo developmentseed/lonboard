@@ -104,8 +104,18 @@ def wait_for_color(
 
 
 @pytest.mark.usefixtures("solara_test")
-@pytest.mark.parametrize("kind", ["color", "callback"])
-@pytest.mark.parametrize("north_up", [True, False], ids=["north-up", "south-up"])
+@pytest.mark.parametrize(
+    ("kind", "north_up"),
+    [
+        # The GPU reads the rows of an array, so each order of the rows is a case.
+        ("color", True),
+        ("color", False),
+        # The page places an image by its level alone, and `test_raster.py` checks
+        # that for each order. So one case checks the window that a callback gets.
+        ("callback", False),
+    ],
+    ids=["color-north-up", "color-south-up", "callback-south-up"],
+)
 def test_a_data_array_draws_each_row_at_its_latitude(page_session, kind, north_up):
     """Each row is at its latitude in a tile, and each row of tiles is too."""
     source = XarraySource(zones(north_up=north_up))

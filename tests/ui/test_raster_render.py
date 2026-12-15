@@ -872,23 +872,25 @@ def render_of_kind(source: COGSource, kind: str, color: tuple[int, int, int]) ->
 
 
 @pytest.mark.usefixtures("solara_test")
-@pytest.mark.parametrize(
-    ("old_kind", "new_kind"),
-    [("color", "callback"), ("callback", "color")],
-    ids=["color-then-callback", "callback-then-color"],
-)
-def test_a_new_value_of_the_other_kind_draws_on_the_map(
-    page_session,
-    tmp_path,
-    old_kind,
-    new_kind,
-):
+def test_a_new_value_of_the_other_kind_draws_on_the_map(page_session, tmp_path):
+    """A color after a callback draws, and so does a callback after a color.
+
+    The two changes are in one test, because each one needs only the page of the
+    other.
+    """
     source = gradient_source(tmp_path)
-    layer = RasterLayer(source, render=render_of_kind(source, old_kind, OLD_COLOR))
+    layer = RasterLayer(source, render=render_of_kind(source, "callback", OLD_COLOR))
     _, canvas = show(page_session, layer)
     assert color_matches(wait_for_center(page_session, canvas, OLD_COLOR), OLD_COLOR)
 
-    layer.render = render_of_kind(source, new_kind, NEW_COLOR)
+    # A color after a callback: the page makes its runner, and reads the tiles again.
+    layer.render = render_of_kind(source, "color", NEW_COLOR)
 
     assert color_matches(wait_for_center(page_session, canvas, NEW_COLOR), NEW_COLOR)
     assert count_pixels(canvas_image(page_session, canvas), OLD_COLOR) == 0
+
+    # A callback after a color: the page frees its runner.
+    layer.render = render_of_kind(source, "callback", OLD_COLOR)
+
+    assert color_matches(wait_for_center(page_session, canvas, OLD_COLOR), OLD_COLOR)
+    assert count_pixels(canvas_image(page_session, canvas), NEW_COLOR) == 0
