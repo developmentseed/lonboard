@@ -18,11 +18,11 @@ from typing import (
 
 import ipywidgets
 import numpy as np
-from pyproj.transformer import Transformer
 from traitlets.traitlets import Dict, Instance, Int, observe
 
 import lonboard.traits as t
 from lonboard._geoarrow.ops import Bbox, WeightedCentroid
+from lonboard._geoarrow.ops.reproject import TransformerFromCRS
 from lonboard._version import __version__
 from lonboard.layer._base import BaseLayer
 from lonboard.raster import (
@@ -720,7 +720,7 @@ class RasterLayer(BaseLayer, Generic[T]):
             """Fetch a specific tile from the GeoTIFF."""
             return await images[z].fetch_tile(x, y, boundless=False)
 
-        transformer = Transformer.from_crs(geotiff.crs, "EPSG:4326", always_xy=True)
+        transformer = TransformerFromCRS(geotiff.crs, "EPSG:4326", always_xy=True)
         wgs84_bounds = transformer.transform_bounds(*geotiff.bounds)
         wgs84_center = (
             wgs84_bounds[0] + (wgs84_bounds[2] - wgs84_bounds[0]) / 2,
