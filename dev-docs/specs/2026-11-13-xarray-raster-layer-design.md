@@ -202,18 +202,28 @@ only a color today, also takes a callback. The arguments of `XarraySource`
 are not decided; the proposal is those of `from_xarray` that describe the
 grid: `crs`, `transform`, `tile_size`, and `variable` for step 3.
 
+Decided by Kyle on 2026-12-14:
+
+- **`render` can change from a color to a callback, or back, after the layer
+  is made.** "I guess yes although it's not recommended usage". The docs say
+  that the kind of `render` is normally chosen once.
+- **A source takes each data type that Lonboard can give to the GPU, and the
+  user chooses the cast of the others.** "we should accept any source we know
+  how to handle. For int64 I feel like we should have some way for users to
+  cast to float32 or int32 as they desire". `COGSource` takes `int8` to
+  `uint32` and `float32`, and reads `float64` as `float32`. The form of the
+  choice is not decided. The proposal is an argument of `XarraySource` that
+  casts each tile after its window is read.
+- **A `RasterSource` gives a default `min_zoom`** (below), and the layer
+  takes it where the caller gives none. "this implies that `RasterSource`
+  should offer up a default min_zoom". `from_xarray` set it, and
+  `RasterLayer(source, ...)` has no such path yet.
+
 Open questions for Kyle:
 
-- Can `render` change from a color to a callback, or back, after the layer
-  is made?
-- Which data types does a source take for a color? `COGSource` takes `int8`
-  to `uint32` and `float32`, and reads `float64` as `float32`. xarray data
-  can also be `int64`, and more.
 - How do NaN and `_FillValue` become pixels that are not valid, for a color?
 - What are a `(band, y, x)` array and other extra dims? Proposed: the user
   selects them first, except a band dim.
-- How does the default `min_zoom` (below) reach the layer? `from_xarray` set
-  it, and `RasterLayer(source, ...)` has no such path yet.
 - `from_geotiff` with a callback then duplicates `COGSource` with a callback.
   That is for Kyle to decide, and not in this stack.
 
