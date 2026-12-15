@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, field
+from itertools import pairwise
 from typing import TYPE_CHECKING, Any, Literal, Protocol, runtime_checkable
 
 from pyproj import CRS
@@ -81,6 +83,15 @@ class AffineLevel:
                 raise ValueError(f"{name} must be a positive int, got {value!r}")
 
 
+def _pixel_size(level: AffineLevel) -> float:
+    """Return the size of a pixel of `level`, in the units of its CRS.
+
+    This is the geometric mean of the two edges of a pixel, as deck.gl-raster
+    measures a level, so it also orders levels whose pixels are not square.
+    """
+    return math.sqrt(abs(level.transform.a * level.transform.e))
+
+
 def _northing_is_first(tms: TileMatrixSet, crs: CRS) -> bool:
     """Return whether `pointOfOrigin` of `tms` has its northing or its latitude first.
 
@@ -101,7 +112,7 @@ class RasterTileset(Protocol):
 
     @property
     def levels(self) -> Sequence[AffineLevel]:
-        """The resolution levels, in any order."""
+        """The resolution levels, coarsest first."""
         ...
 
     @property
@@ -118,7 +129,11 @@ class AffineTileset:
     """
 
     levels: Sequence[AffineLevel]
-    """The resolution levels, in any order."""
+    """The resolution levels, coarsest first.
+
+    The constructor takes the levels in any order, and sorts them. The index of a
+    level in this order is the `z` of a tile.
+    """
 
     crs: CRS
     """The coordinate reference system of the levels."""
@@ -126,6 +141,16 @@ class AffineTileset:
     def __post_init__(self) -> None:
         if len(self.levels) == 0:
             raise ValueError("AffineTileset needs at least one level")
+
+        levels = sorted(self.levels, key=_pixel_size, reverse=True)
+        for coarser, finer in pairwise(levels):
+            if _pixel_size(coarser) == _pixel_size(finer):
+                raise ValueError(
+                    "AffineTileset needs levels of different pixel sizes to order "
+                    f"them, and two levels have the pixel size {_pixel_size(finer)}",
+                )
+
+        object.__setattr__(self, "levels", tuple(levels))
         if not isinstance(self.crs, CRS):
             object.__setattr__(self, "crs", CRS.from_user_input(self.crs))
 

@@ -47,6 +47,20 @@ def test_serialize_tileset_none():
     assert serialize_tileset(None, None) is None
 
 
+def test_affine_tileset_sorts_levels_coarsest_first():
+    coarse = AffineLevel(Affine(2.0, 0.0, 0.0, 0.0, -2.0, 100.0), 10, 10, 512, 512)
+    fine = AffineLevel(Affine(1.0, 0.0, 0.0, 0.0, -1.0, 100.0), 20, 20, 512, 512)
+    tileset = AffineTileset([fine, coarse], crs=CRS.from_epsg(3857))
+    assert tileset.levels == (coarse, fine)
+
+
+def test_affine_tileset_rejects_levels_of_one_pixel_size():
+    level = AffineLevel(Affine(2.0, 0.0, 0.0, 0.0, -2.0, 100.0), 10, 10, 512, 512)
+    shifted = AffineLevel(Affine(2.0, 0.0, 20.0, 0.0, -2.0, 100.0), 10, 10, 512, 512)
+    with pytest.raises(ValueError, match="different pixel sizes"):
+        AffineTileset([level, shifted], crs=CRS.from_epsg(3857))
+
+
 def test_affine_tileset_rejects_empty():
     with pytest.raises(ValueError, match="at least one level"):
         AffineTileset([], crs=CRS.from_epsg(3857))
