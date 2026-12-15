@@ -185,21 +185,21 @@ class AffineTileset:
             first, second = matrix.pointOfOrigin
             x0, y0 = (second, first) if northing_first else (first, second)
             sign = 1.0 if matrix.cornerOfOrigin == "bottomLeft" else -1.0
-            levels.append(
-                AffineLevel(
-                    transform=Affine(
-                        matrix.cellSize,
-                        0.0,
-                        x0,
-                        0.0,
-                        sign * matrix.cellSize,
-                        y0,
-                    ),
-                    width=matrix.matrixWidth * matrix.tileWidth,
-                    height=matrix.matrixHeight * matrix.tileHeight,
-                    tile_width=matrix.tileWidth,
-                    tile_height=matrix.tileHeight,
-                ),
+            transform = Affine(
+                matrix.cellSize,
+                0.0,
+                x0,
+                0.0,
+                sign * matrix.cellSize,
+                y0,
             )
+            level = AffineLevel(
+                transform=transform,
+                width=matrix.matrixWidth * matrix.tileWidth,
+                height=matrix.matrixHeight * matrix.tileHeight,
+                tile_width=matrix.tileWidth,
+                tile_height=matrix.tileHeight,
+            )
+            levels.append(level)
 
         return cls(levels, crs=crs)
