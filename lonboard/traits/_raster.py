@@ -96,8 +96,7 @@ class RasterTilesetTrait(FixedErrorTraitType):
     """Validation for a raster tile grid.
 
     This allows as input any [RasterTileset][lonboard.raster.RasterTileset] with at
-    least one level, such as an [AffineTileset][lonboard.raster.AffineTileset] or a
-    [TileMatrixSetAdaptor][lonboard.raster.TileMatrixSetAdaptor].
+    least one level, such as an [AffineTileset][lonboard.raster.AffineTileset].
     """
 
     def __init__(

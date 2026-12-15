@@ -15,7 +15,6 @@ from lonboard.raster import (
     AffineLevel,
     AffineTileset,
     EncodedImage,
-    TileMatrixSetAdaptor,
 )
 
 pmtiles_tile = pytest.importorskip("pmtiles.tile")
@@ -109,7 +108,7 @@ def test_web_mercator_tiles_not_refetched_on_rerender(page_session):
         return png
 
     layer = RasterLayer._from_tiles(
-        _tileset=TileMatrixSetAdaptor(morecantile.tms.get("WebMercatorQuad")),
+        _tileset=AffineTileset.from_tms(morecantile.tms.get("WebMercatorQuad")),
         _fetch_tile=fetch_tile,
         _render_tile=lambda data: EncodedImage(data=data, media_type="image/png"),
         _bounds=Bbox(-180, -85, 180, 85),

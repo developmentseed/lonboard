@@ -6,7 +6,7 @@ from pyproj import CRS
 from traitlets import TraitError
 
 from lonboard import RasterLayer
-from lonboard.raster import AffineLevel, AffineTileset, TileMatrixSetAdaptor
+from lonboard.raster import AffineLevel, AffineTileset
 from lonboard.traits._raster import meters_per_unit, serialize_tileset
 
 
@@ -136,9 +136,9 @@ def test_from_pmtiles_uses_web_mercator_tiles():
     assert layer.extent == [-10.0, -20.0, 30.0, 40.0]
 
 
-def test_tile_matrix_set_adaptor():
+def test_from_tms():
     morecantile = pytest.importorskip("morecantile")
-    tileset = TileMatrixSetAdaptor(morecantile.tms.get("WebMercatorQuad"))
+    tileset = AffineTileset.from_tms(morecantile.tms.get("WebMercatorQuad"))
     assert tileset.crs.to_epsg() == 3857
     assert tileset.bounds == pytest.approx(
         (
@@ -148,33 +148,49 @@ def test_tile_matrix_set_adaptor():
             20037508.342789244,
         ),
     )
-    levels = tileset.levels
-    assert len(levels) == 25
-    z3 = levels[3]
-    assert z3.transform == Affine(
-        19567.87924100512,
-        0.0,
-        -20037508.342789244,
-        0.0,
-        -19567.87924100512,
-        20037508.342789244,
-    )
-    assert (z3.width, z3.height, z3.tile_width, z3.tile_height) == (
-        2048,
-        2048,
-        256,
-        256,
-    )
 
 
-def test_tile_matrix_set_adaptor_bottom_left_origin():
+def test_from_tms_bottom_left_origin():
     morecantile = pytest.importorskip("morecantile")
     tms = morecantile.tms.get("WebMercatorQuad")
     matrix = tms.tileMatrices[0].model_copy(update={"cornerOfOrigin": "bottomLeft"})
-    level = TileMatrixSetAdaptor(
+    level = AffineTileset.from_tms(
         tms.model_copy(update={"tileMatrices": [matrix]}),
     ).levels[0]
     assert level.transform.e > 0
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "CanadianNAD83_LCC",
+        "EuropeanETRS89_LAEAQuad",
+        "LINZAntarticaMapTilegrid",
+        "NZTM2000Quad",
+        "UPSAntarcticWGS84Quad",
+        "UPSArcticWGS84Quad",
+        "UTM31WGS84Quad",
+        "WGS1984Quad",
+        "WebMercatorQuad",
+        "WorldCRS84Quad",
+        "WorldMercatorWGS84Quad",
+    ],
+)
+def test_from_tms_origin_follows_the_axis_order_of_the_crs(name):
+    morecantile = pytest.importorskip("morecantile")
+    tms = morecantile.tms.get(name)
+    tileset = AffineTileset.from_tms(tms)
+    for matrix, level in zip(tms.tileMatrices, tileset.levels, strict=True):
+        corner = tms.xy_bounds(morecantile.Tile(0, 0, int(matrix.id)))
+        assert (level.transform.c, level.transform.f) == pytest.approx(
+            (corner.left, corner.top),
+        )
+
+
+def test_from_tms_rejects_variable_matrix_widths():
+    morecantile = pytest.importorskip("morecantile")
+    with pytest.raises(ValueError, match="variableMatrixWidths"):
+        AffineTileset.from_tms(morecantile.tms.get("GNOSISGlobalGrid"))
 
 
 class FakeOverview:

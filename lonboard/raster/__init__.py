@@ -6,7 +6,6 @@ from ._models import (
     Bounds,
     EncodedImage,
     RasterTileset,
-    TileMatrixSetAdaptor,
 )
 from ._parameter import ParameterWidget
 from ._source import COGSource, RasterSource
@@ -20,5 +19,4 @@ __all__ = [
     "ParameterWidget",
     "RasterSource",
     "RasterTileset",
-    "TileMatrixSetAdaptor",
 ]
