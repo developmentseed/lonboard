@@ -1,8 +1,8 @@
 # `XarraySource` design
 
 **Date:** 2026-11-13
-**PRs:** [#1357](https://github.com/developmentseed/lonboard/pull/1357) (step 1), [#1358](https://github.com/developmentseed/lonboard/pull/1358) (step 2), [#1359](https://github.com/developmentseed/lonboard/pull/1359) (step 3). Step 4 is in the PR after #1359.
-**Status:** Step 1 is implemented in #1357, which is merged. Step 2 is implemented in #1358, and step 3 in #1359, in review. Steps 2 to 4 are the design that Kyle decided on 2026-12-14. Step 4 is not implemented yet.
+**PRs:** [#1357](https://github.com/developmentseed/lonboard/pull/1357) (step 1), [#1358](https://github.com/developmentseed/lonboard/pull/1358) (step 2), [#1359](https://github.com/developmentseed/lonboard/pull/1359) (step 3), [#1360](https://github.com/developmentseed/lonboard/pull/1360) (step 4).
+**Status:** Step 1 is implemented in #1357, which is merged. Step 2 is implemented in #1358, step 3 in #1359 and step 4 in #1360, in review. Steps 2 to 4 are the design that Kyle decided on 2026-12-14.
 **Scope:** Tile grids as affine levels, and `XarraySource` for `RasterLayer`. Not in scope: animation over extra dimensions, Zarr read in the browser, changes to deck.gl-raster.
 **Amended:** 2026-11-16: affine levels became the only grid (`_tile_matrix_set` removed), given as a tileset, and a level of a multiscale tree must be a group.
 **Amended:** 2026-12-11: the names of `main` after the layer of an expression: `render`, `RasterLayer._from_tiles` and `RasterSource._tileset`.
@@ -416,8 +416,9 @@ the coarse level of a tree at zoom 1, and its fine level at zoom 4.
 
 ### Step 4: example notebook and docs page
 
-Not written yet. #1360 wrote `examples/raster-xarray.ipynb` for
-`from_xarray` with a callback; it is reworked for `XarraySource`.
+#1360 implements this step. Its `examples/raster-xarray.ipynb` drew the DEM
+with a callback through `from_xarray`, and now draws it through
+`XarraySource.from_datatree`.
 
 The demo dataset is carbonplan's USGS CONUS 10 m DEM pyramid, the default
 dataset of carbonplan/zarr-layer (MIT):
@@ -436,17 +437,22 @@ and 3 without a CF finder: `proj:code` at the root, transform from
 coordinates, tiles from chunks, `variable=` because each group has four.
 
 The notebook draws `DEM` with a color of raster-expr:
-`rx.colormap(Normalize(vmin=..., vmax=...)(band), table)`, with `Normalize`
-from `raster_expr.color`. This needs `raster-expr>=0.1.0a4`, published on
-2026-12-14; the `raster` extra asks for `>=0.1.0a3`. The DEM is NaN outside
-the United States, so this step needs the answer on NaN (step 2).
+`rx.colormap(Normalize(vmin=0.0, vmax=4000.0)(band), table=table)`, with
+`Normalize` from `raster_expr.color`, and a table of the land part of the
+colormap `terrain` of matplotlib. This needs `raster-expr>=0.1.0a4`,
+published on 2026-12-14, and #1360 raises the `raster` extra and the `dev`
+group to it. The DEM is NaN outside the United States. In the strict form of
+step 2, such a pixel is not valid, and the map draws no color there.
 
 Two other public stores were checked on 2026-11-13 and are not usable as-is:
 the geozarr-examples Sentinel-2 store lacks `dimension_names`, which xarray
 requires (the draft PR developmentseed/geozarr-examples#36 fixes that), and
 carbonplan's older ndpyramid stores use another layout.
-Docs: the notebook added to `mkdocs.yml`; `XarraySource` appears on the
-`lonboard.raster` API page through mkdocstrings.
+Docs: the notebook is in the nav of `mkdocs.yml`, after
+`raster-pmtiles.ipynb`, and `XarraySource` appears on the `lonboard.raster`
+API page through mkdocstrings. The examples index, `docs/examples/index.md`,
+gives each example a thumbnail, which is media in the repository, so #1360
+adds no entry there.
 
 ### Later steps
 
