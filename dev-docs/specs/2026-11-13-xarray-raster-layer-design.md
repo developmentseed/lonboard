@@ -1,13 +1,14 @@
 # `XarraySource` design
 
 **Date:** 2026-11-13
-**PRs:** [#1357](https://github.com/developmentseed/lonboard/pull/1357) (step 1), [#1358](https://github.com/developmentseed/lonboard/pull/1358) (step 2). Steps 3 and 4 are in the PRs after #1358.
-**Status:** Step 1 is implemented in #1357, which is merged. Step 2 is implemented in #1358, in review. Steps 2 to 4 are the design that Kyle decided on 2026-12-14. Steps 3 and 4 are not implemented yet.
+**PRs:** [#1357](https://github.com/developmentseed/lonboard/pull/1357) (step 1), [#1358](https://github.com/developmentseed/lonboard/pull/1358) (step 2), [#1359](https://github.com/developmentseed/lonboard/pull/1359) (step 3). Step 4 is in the PR after #1359.
+**Status:** Step 1 is implemented in #1357, which is merged. Step 2 is implemented in #1358, and step 3 in #1359, in review. Steps 2 to 4 are the design that Kyle decided on 2026-12-14. Step 4 is not implemented yet.
 **Scope:** Tile grids as affine levels, and `XarraySource` for `RasterLayer`. Not in scope: animation over extra dimensions, Zarr read in the browser, changes to deck.gl-raster.
 **Amended:** 2026-11-16: affine levels became the only grid (`_tile_matrix_set` removed), given as a tileset, and a level of a multiscale tree must be a group.
 **Amended:** 2026-12-11: the names of `main` after the layer of an expression: `render`, `RasterLayer._from_tiles` and `RasterSource._tileset`.
 **Amended:** 2026-12-14: checked again against #1357 at `e416775`. `AffineTileset.from_tms` replaces `TileMatrixSetAdaptor` ("Let's prefer this to a new `TileMatrixSetAdaptor` public object"), a tileset has no `bounds`, and Python sorts the levels. `XarraySource` replaces `from_xarray`, so drawing data pixels on the GPU, a non-goal on 2026-11-13, is in scope.
 **Amended:** 2026-12-15: #1358 implements step 2. `XarraySource` takes `crs`, `transform` and `dtype`, and no `tile_size`: a tile follows the chunks of the array. The dims are `(y, x)` or `(band, y, x)`, with the dim of the bands named `band`, and NaN and `_FillValue` have the strict form of step 2 until Kyle decides.
+**Amended:** 2026-12-15: #1359 implements step 3 as a class method, `XarraySource.from_datatree(tree, variable=...)`, beside the constructor of a `DataArray`, and not as a `DataTree` in the constructor. Its `variable` is required, and it has no `transform=`, because each level has its transform in the tree. The form of the input is open for Kyle (step 3).
 
 Updates the April design in [#1179](https://github.com/developmentseed/lonboard/pull/1179). Its reasoning on why Python fetches still
 holds. Its architecture section is replaced by this document. `RasterTileLayer`
@@ -364,39 +365,54 @@ kind, in each direction.
 
 ### Step 3: multiscale `DataTree`
 
-The PR after step 2 implements this step. It is not written yet.
+#1359 implements this step.
 
-`XarraySource` accepts a `DataTree` opened with `xr.open_datatree(store,
-engine="zarr")` from a GeoZarr multiscale group, the layout deck.gl-zarr's
-`ZarrSource` reads (checked on 2026-11-13 against `@developmentseed/geozarr`
-0.10 and a store built by hand): the root group's attrs hold
-`spatial:dimensions`, `proj:*` and `multiscales.layout`, a finest-first list
-of items with an `asset` (the child group's path) and optional
-`spatial:transform` and `spatial:shape`; each child group holds the variable
-at that resolution with its own coordinates and chunks. Checked again on a
-store built in memory: the root's attrs and children come through, and each
-level's `encoding["preferred_chunks"]` is the store's chunking.
+`XarraySource.from_datatree` makes a source of a `DataTree` opened with
+`xr.open_datatree(store, engine="zarr")` from a GeoZarr multiscale group, the
+layout deck.gl-zarr's `ZarrSource` reads (checked on 2026-11-13 against
+`@developmentseed/geozarr` 0.10 and a store built by hand): the root group's
+attrs hold `spatial:dimensions`, `proj:*` and `multiscales.layout`, a
+finest-first list of items with an `asset` (the child group's path) and
+optional `spatial:transform` and `spatial:shape`; each child group holds the
+variable at that resolution with its own coordinates and chunks. Checked again
+on a store built in memory: the root's attrs and children come through, and
+each level's `encoding["preferred_chunks"]` is the store's chunking.
 
-Each layout item's `asset` names a child group; the level's variable is
-`variable`, or the group's only data variable. The array-based form the
-convention also allows (bare arrays as levels) cannot be opened by xarray
-when the levels share dimension names, because a Dataset cannot hold two
-sizes for one dimension, so it is left to a reader of Zarr (see "Later
-steps"). The levels are those DataArrays in the order of the
-`AffineTileset`, coarsest first by pixel size. Each level's transform is the
-layout item's `spatial:transform` if present, else from its coordinates as
-for a single array; a level with neither is an error naming both. Tile size
-comes from each level's own chunks. The CRS is `crs=`, else the GeoZarr
-finder on the root's attrs (the DEM has `proj:code`), else the finders on
-the finest level. A tree refuses `transform=`, its levels must have the same
-spatial dims, and the longitude roll is for a single `DataArray` only.
-Everything after that, `fetch_tile`, loading, bounds and `min_zoom`, is the
-single-array code over a longer list. A tree with no `multiscales` attr is
-an error naming the convention.
+Each layout item's `asset` names a child group, and the level's array is the
+data variable `variable` of the group, which the caller names. The array-based
+form the convention also allows (bare arrays as levels) cannot be opened by
+xarray when the levels share dimension names, because a Dataset cannot hold
+two sizes for one dimension, so it is left to a reader of Zarr (see "Later
+steps"), and an asset that names an array raises an error. The levels are
+those DataArrays in the order of the `AffineTileset`, coarsest first by pixel
+size. Each level's transform is the layout item's `spatial:transform` if
+present, else from its coordinates as for a single array; a level with neither
+is an error naming both. A `spatial:transform` is six numbers of the
+registration `"pixel"`. Tile size comes from each level's own chunks. The CRS
+is `crs=`, else the GeoZarr finder on the root's attrs (the DEM has
+`proj:code`), else on the attrs of the group of the first level of the layout,
+else the finders on the array of that level. `from_datatree` has no
+`transform=`, its levels must have the same dims, bands, data type and fill
+values, and the longitude roll is for a single `DataArray` only. Everything
+after that, `_fetch_tile`, loading, bounds and `min_zoom`, is the single-array
+code over a longer list: both constructors end in `_init_levels`. A tree with
+no `multiscales` attr is an error naming the convention.
 
-Tests, as in #1359: a two-level store built in memory; level order,
-per-level transforms, the `variable` rule, each error, and a `fetch_tile` at
-each level. A browser test draws a two-level tree.
+Open questions for Kyle:
+
+- The form of the input: a class method beside the constructor, or one
+  constructor that takes a `DataArray` or a `DataTree`, with `variable=` for a
+  tree only and `transform=` for an array only. #1359 builds the class method.
+- #1359 builds the other choices of a tree in the strict form, until Kyle
+  decides: `variable` is required, the levels agree on dims, bands, data type
+  and fill values, and a `spatial:transform` has the registration `"pixel"`.
+
+Tests, in `tests/test_raster_xarray_datatree.py` of #1359: trees of two levels
+built in memory and in a Zarr store in memory; level order, per-level
+transforms from coordinates and from `spatial:transform`, tile sizes from
+chunks, the CRS rules, each error, and a `_fetch_tile` at each level. The
+browser test of `tests/ui/test_raster_xarray.py` checks that the map draws
+the coarse level of a tree at zoom 1, and its fine level at zoom 4.
 
 ### Step 4: example notebook and docs page
 
