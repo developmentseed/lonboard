@@ -4,9 +4,9 @@ import itertools
 from typing import TYPE_CHECKING, Literal, get_args
 
 import numpy as np
-from pyproj.transformer import Transformer
 
 from lonboard._geoarrow.ops import Bbox
+from lonboard._geoarrow.ops.reproject import TransformerFromCRS
 from lonboard.raster._models import AffineLevel, AffineTileset
 from lonboard.raster._source._base import (
     RasterSource,
@@ -138,7 +138,7 @@ class COGSource(RasterSource["Tile"]):
         # the coarsest level first. So the images have the order of its levels.
         self._images = [images[levels.index(level)] for level in self._tileset.levels]
 
-        transformer = Transformer.from_crs(geotiff.crs, "EPSG:4326", always_xy=True)
+        transformer = TransformerFromCRS(geotiff.crs, "EPSG:4326", always_xy=True)
         min_x, min_y, max_x, max_y = transformer.transform_bounds(*geotiff.bounds)
         self._bounds = Bbox(min_x, min_y, max_x, max_y)
         self._center = (min_x + (max_x - min_x) / 2, min_y + (max_y - min_y) / 2)
