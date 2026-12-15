@@ -140,11 +140,14 @@ is pure Python and BSD-licensed. It is not a core dependency: the `geotiff`
 extra brings it through async-geotiff, and step 2 adds it to the `xarray`
 extra. It is imported only where levels are built.
 
-`lonboard.raster.RasterTileset` is a `Protocol` with `levels` and `crs`; it
-mirrors deck.gl-raster's `RasterTilesetDescriptor`, with the CRS in place of
-its projection functions. Its one implementation is
-`AffineTileset(levels, crs=...)`. It sorts the levels coarsest first when it
-is made, by the pixel size `sqrt(|a * e|)` of each transform, as
+A tile grid is an `AffineTileset(levels, crs=...)`, with the CRS in place of
+the projection functions of deck.gl-raster's `AffineTileset`. There is no
+protocol for a tileset: this PR had `RasterTileset`, with `AffineTileset` as
+its one implementation, until Kyle removed it in the review: "it's better to
+not define a public protocol until we're sure the exact shape of input we
+want as a public API". A protocol cannot carry the order of the levels,
+which the browser relies on. `AffineTileset` sorts the levels coarsest first
+when it is made, by the pixel size `sqrt(|a * e|)` of each transform, as
 deck.gl-raster measures a level, and keeps them as a tuple. Two levels of one
 pixel size raise a `ValueError`. The index of a level in that order is the
 `z` of a tile. Kyle: "it would be good for the Python side to sort the
@@ -155,7 +158,7 @@ it can error if there's any problem with sorting".
 morecantile `TileMatrixSet`. It reads `pointOfOrigin` in the axis order of
 the CRS, as morecantile does, and refuses `variableMatrixWidths`, which an
 affine level cannot describe. So the `_tile_matrix_set` trait is removed.
-`RasterLayer._from_tiles` takes `_tileset: RasterTileset | None` and reads
+`RasterLayer._from_tiles` takes `_tileset: AffineTileset | None` and reads
 `_crs` from it; `None` means standard Web Mercator XYZ tiles, the PMTiles
 case, which passes `_crs` directly. A `RasterSource` keeps its grid as
 `_tileset`. `from_geotiff` and `COGSource` build an `AffineTileset` from the
@@ -163,8 +166,8 @@ image and its overviews, and put the images in the order of its levels; the
 `geotiff` extra drops morecantile. The TiTiler example passes
 `AffineTileset.from_tms(tms)`.
 
-`RasterTilesetTrait` in `lonboard/traits/_raster.py` accepts a
-`RasterTileset` of `AffineLevel`s and serializes each level as `{affine,
+`RasterTilesetTrait` in `lonboard/traits/_raster.py` accepts an
+`AffineTileset` and serializes each level as `{affine,
 arrayWidth, arrayHeight, tileWidth, tileHeight, mpu}`, the exact field names
 of `AffineTilesetLevelOptions`, with `affine` as the first six coefficients
 of the transform, the `[a, b, c, d, e, f]` the browser's `Affine` type is.
@@ -202,18 +205,28 @@ only a color today, also takes a callback. The arguments of `XarraySource`
 are not decided; the proposal is those of `from_xarray` that describe the
 grid: `crs`, `transform`, `tile_size`, and `variable` for step 3.
 
+Decided by Kyle on 2026-12-14:
+
+- **`render` can change from a color to a callback, or back, after the layer
+  is made.** "I guess yes although it's not recommended usage". The docs say
+  that the kind of `render` is normally chosen once.
+- **A source takes each data type that Lonboard can give to the GPU, and the
+  user chooses the cast of the others.** "we should accept any source we know
+  how to handle. For int64 I feel like we should have some way for users to
+  cast to float32 or int32 as they desire". `COGSource` takes `int8` to
+  `uint32` and `float32`, and reads `float64` as `float32`. The form of the
+  choice is not decided. The proposal is an argument of `XarraySource` that
+  casts each tile after its window is read.
+- **A `RasterSource` gives a default `min_zoom`** (below), and the layer
+  takes it where the caller gives none. "this implies that `RasterSource`
+  should offer up a default min_zoom". `from_xarray` set it, and
+  `RasterLayer(source, ...)` has no such path yet.
+
 Open questions for Kyle:
 
-- Can `render` change from a color to a callback, or back, after the layer
-  is made?
-- Which data types does a source take for a color? `COGSource` takes `int8`
-  to `uint32` and `float32`, and reads `float64` as `float32`. xarray data
-  can also be `int64`, and more.
 - How do NaN and `_FillValue` become pixels that are not valid, for a color?
 - What are a `(band, y, x)` array and other extra dims? Proposed: the user
   selects them first, except a band dim.
-- How does the default `min_zoom` (below) reach the layer? `from_xarray` set
-  it, and `RasterLayer(source, ...)` has no such path yet.
 - `from_geotiff` with a callback then duplicates `COGSource` with a callback.
   That is for Kyle to decide, and not in this stack.
 

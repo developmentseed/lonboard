@@ -3,7 +3,7 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass, field
 from itertools import pairwise
-from typing import TYPE_CHECKING, Any, Literal, Protocol, runtime_checkable
+from typing import TYPE_CHECKING, Any, Literal
 
 from pyproj import CRS
 
@@ -102,30 +102,12 @@ def _northing_is_first(tms: TileMatrixSet, crs: CRS) -> bool:
     return first_axis.upper() in {"Y", "LAT", "N"}
 
 
-@runtime_checkable
-class RasterTileset(Protocol):
-    """A tile grid in a source CRS.
-
-    Mirrors deck.gl-raster's `RasterTilesetDescriptor`, with the CRS in place
-    of its projection functions.
-    """
-
-    @property
-    def levels(self) -> Sequence[AffineLevel]:
-        """The resolution levels, coarsest first."""
-        ...
-
-    @property
-    def crs(self) -> CRS:
-        """The coordinate reference system of the levels."""
-        ...
-
-
 @dataclass(frozen=True)
 class AffineTileset:
-    """A tileset whose levels are given as affine transforms.
+    """A tile grid in a source CRS, whose levels are given as affine transforms.
 
-    Mirrors deck.gl-raster's `AffineTileset`.
+    Mirrors deck.gl-raster's `AffineTileset`, with the CRS in place of its
+    projection functions.
     """
 
     levels: Sequence[AffineLevel]

@@ -15,7 +15,7 @@ if TYPE_CHECKING:
     from traitlets.traitlets import HasTraits, TraitType
 
     from lonboard.layer import RasterLayer
-    from lonboard.raster import EncodedImage, RasterSource, RasterTileset
+    from lonboard.raster import AffineTileset, EncodedImage, RasterSource
     from lonboard.raster._drawing import Callback, Expression
 
 
@@ -71,7 +71,7 @@ def meters_per_unit(crs: CRS) -> float:
     return factor
 
 
-def serialize_tileset(tileset: RasterTileset | None, _obj: Any) -> list[dict] | None:
+def serialize_tileset(tileset: AffineTileset | None, _obj: Any) -> list[dict] | None:
     """Serialize a tileset's levels as deck.gl-raster `AffineTilesetLevelOptions`."""
     if tileset is None:
         return None
@@ -93,8 +93,7 @@ def serialize_tileset(tileset: RasterTileset | None, _obj: Any) -> list[dict] | 
 class RasterTilesetTrait(FixedErrorTraitType):
     """Validation for a raster tile grid.
 
-    This allows as input any [RasterTileset][lonboard.raster.RasterTileset] with at
-    least one level, such as an [AffineTileset][lonboard.raster.AffineTileset].
+    This allows as input an [AffineTileset][lonboard.raster.AffineTileset].
     """
 
     def __init__(
@@ -109,20 +108,13 @@ class RasterTilesetTrait(FixedErrorTraitType):
     def validate(self, obj: HasTraits | None, value: Any) -> Any:
         # `lonboard.raster` imports `lonboard.traits`, so this module imports from
         # it at the call, and not at the top.
-        from lonboard.raster import AffineLevel, RasterTileset
+        from lonboard.raster import AffineTileset
 
-        if (
-            isinstance(value, RasterTileset)
-            and len(value.levels) > 0
-            and all(isinstance(level, AffineLevel) for level in value.levels)
-        ):
+        # An `AffineTileset` checks its levels when it is made.
+        if isinstance(value, AffineTileset):
             return value
 
-        return self.error(
-            obj,
-            value,
-            info="to be a RasterTileset with AffineLevel levels",
-        )
+        return self.error(obj, value, info="to be an AffineTileset")
 
 
 class RasterRenderTrait(FixedErrorTraitType):
