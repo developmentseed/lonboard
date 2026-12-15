@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import sys
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, TypeVar
 
 import numpy as np
 import pytest
@@ -21,6 +21,9 @@ if TYPE_CHECKING:
     from pathlib import Path
 
     from async_geotiff import Tile
+
+T = TypeVar("T")
+"""The type of a tile of a layer."""
 
 
 def open_geotiff(path: Path) -> GeoTIFF:
@@ -48,8 +51,8 @@ def input_of(source: COGSource) -> Input:
 
 
 def reply_of_first_tile(
-    layer: RasterLayer,
-) -> tuple[dict[str, Any], list[memoryview], Tile]:
+    layer: RasterLayer[T],
+) -> tuple[dict[str, Any], list[memoryview], T]:
     """Ask the layer for the first tile of its finest level, as the browser does.
 
     Return the reply, its buffers, and the tile that the source fetched.
@@ -60,7 +63,7 @@ def reply_of_first_tile(
     fetched = []
     fetch_tile = layer._fetch_tile
 
-    async def fetch_and_keep(x: int, y: int, z: int) -> Tile:
+    async def fetch_and_keep(x: int, y: int, z: int) -> T:
         tile = await fetch_tile(x=x, y=y, z=z)
         fetched.append(tile)
         return tile
