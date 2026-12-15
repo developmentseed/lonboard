@@ -174,3 +174,100 @@ def test_affine_levels_tiles_render(page_session):
     assert color_matches(pixel, TILE_COLOR), (
         f"Tiles never rendered: center pixel is {pixel}, expected {TILE_COLOR}"
     )
+
+
+NORTH_COLOR = (200, 0, 80)
+SOUTH_COLOR = (0, 120, 200)
+
+
+def two_color_png(
+    upper: tuple[int, int, int],
+    lower: tuple[int, int, int],
+    size: tuple[int, int],
+) -> bytes:
+    """Return a PNG whose upper half is `upper` and whose lower half is `lower`."""
+    width, height = size
+    image = Image.new("RGB", size, lower)
+    image.paste(upper, (0, 0, width, height // 2))
+    buf = io.BytesIO()
+    image.save(buf, format="PNG")
+    return buf.getvalue()
+
+
+def pixel_below_center(page_session, canvas, offset: float) -> tuple[int, int, int]:
+    """Return the pixel `offset` CSS pixels below the center of the map."""
+    canvas_box = canvas.bounding_box()
+    assert canvas_box is not None
+    png = page_session.screenshot(
+        clip={
+            "x": canvas_box["x"] + canvas_box["width"] / 2,
+            "y": canvas_box["y"] + canvas_box["height"] / 2 + offset,
+            "width": 1,
+            "height": 1,
+        },
+    )
+    pixel = Image.open(io.BytesIO(png)).convert("RGB").getpixel((0, 0))
+    assert isinstance(pixel, tuple)
+    r, g, b = pixel
+    return (r, g, b)
+
+
+@pytest.mark.usefixtures("solara_test")
+@pytest.mark.parametrize(
+    ("transform", "upper", "lower"),
+    [
+        # Row 0 of the array is at the north.
+        (Affine(1.0, 0.0, -180.0, 0.0, -1.0, 90.0), NORTH_COLOR, SOUTH_COLOR),
+        # Row 0 of the array is at the south.
+        (Affine(1.0, 0.0, -180.0, 0.0, 1.0, -90.0), SOUTH_COLOR, NORTH_COLOR),
+    ],
+    ids=["north-up", "south-up"],
+)
+def test_affine_level_draws_each_row_at_its_latitude(
+    page_session,
+    transform,
+    upper,
+    lower,
+):
+    """Row 0 of a tile is at the origin of its level, also where `e > 0`."""
+    level = AffineLevel(
+        transform,
+        width=360,
+        height=180,
+        tile_width=512,
+        tile_height=512,
+    )
+    tile_png = two_color_png(upper, lower, size=(360, 180))
+
+    async def fetch_tile(x: int, y: int, z: int) -> bytes:  # noqa: ARG001
+        return tile_png
+
+    def render_tile(tile: bytes) -> EncodedImage:
+        return EncodedImage(data=tile, media_type="image/png")
+
+    layer = RasterLayer._from_tiles(
+        _tileset=AffineTileset([level], crs=CRS.from_epsg(4326)),
+        _fetch_tile=fetch_tile,
+        _render_tile=render_tile,
+        _bounds=Bbox(-180.0, -90.0, 180.0, 90.0),
+        _center=(0.0, 0.0),
+    )
+    m = Map(layer, view_state={"longitude": 0, "latitude": 0, "zoom": 3})
+    m.basemap = None
+    canvas = setup_map_widget(page_session, m)
+
+    # At zoom 3, 60 pixels from the center are about 10 degrees of latitude.
+    north = pixel_below_center(page_session, canvas, -60)
+    for _ in range(60):
+        if color_matches(north, NORTH_COLOR):
+            break
+        page_session.wait_for_timeout(250)
+        north = pixel_below_center(page_session, canvas, -60)
+
+    south = pixel_below_center(page_session, canvas, 60)
+    assert color_matches(north, NORTH_COLOR), (
+        f"The pixel north of the equator is {north}, expected {NORTH_COLOR}"
+    )
+    assert color_matches(south, SOUTH_COLOR), (
+        f"The pixel south of the equator is {south}, expected {SOUTH_COLOR}"
+    )
