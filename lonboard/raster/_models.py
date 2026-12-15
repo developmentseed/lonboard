@@ -81,23 +81,6 @@ class AffineLevel:
                 raise ValueError(f"{name} must be a positive int, got {value!r}")
 
 
-Bounds = tuple[float, float, float, float]
-"""`(min_x, min_y, max_x, max_y)` in a tileset's CRS."""
-
-
-def _level_bounds(level: AffineLevel) -> Bounds:
-    t = level.transform
-    corners = [
-        t * (0, 0),
-        t * (level.width, 0),
-        t * (0, level.height),
-        t * (level.width, level.height),
-    ]
-    xs = [c[0] for c in corners]
-    ys = [c[1] for c in corners]
-    return (min(xs), min(ys), max(xs), max(ys))
-
-
 def _northing_is_first(tms: TileMatrixSet, crs: CRS) -> bool:
     """Return whether `pointOfOrigin` of `tms` has its northing or its latitude first.
 
@@ -124,11 +107,6 @@ class RasterTileset(Protocol):
     @property
     def crs(self) -> CRS:
         """The coordinate reference system of the levels."""
-        ...
-
-    @property
-    def bounds(self) -> Bounds:
-        """`(min_x, min_y, max_x, max_y)` of the data in `crs`."""
         ...
 
 
@@ -200,14 +178,3 @@ class AffineTileset:
             )
 
         return cls(levels, crs=crs)
-
-    @property
-    def bounds(self) -> Bounds:
-        """The union of the levels' arrays, in `crs`."""
-        boxes = [_level_bounds(level) for level in self.levels]
-        return (
-            min(b[0] for b in boxes),
-            min(b[1] for b in boxes),
-            max(b[2] for b in boxes),
-            max(b[3] for b in boxes),
-        )

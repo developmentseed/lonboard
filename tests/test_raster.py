@@ -47,13 +47,6 @@ def test_serialize_tileset_none():
     assert serialize_tileset(None, None) is None
 
 
-def test_affine_tileset_bounds_is_union_of_levels():
-    coarse = AffineLevel(Affine(2.0, 0.0, 0.0, 0.0, -2.0, 100.0), 10, 10, 512, 512)
-    fine = AffineLevel(Affine(1.0, 0.0, 0.0, 0.0, -1.0, 100.0), 21, 20, 512, 512)
-    tileset = AffineTileset([coarse, fine], crs=CRS.from_epsg(3857))
-    assert tileset.bounds == (0.0, 80.0, 21.0, 100.0)
-
-
 def test_affine_tileset_rejects_empty():
     with pytest.raises(ValueError, match="at least one level"):
         AffineTileset([], crs=CRS.from_epsg(3857))
@@ -138,16 +131,10 @@ def test_from_pmtiles_uses_web_mercator_tiles():
 
 def test_from_tms():
     morecantile = pytest.importorskip("morecantile")
-    tileset = AffineTileset.from_tms(morecantile.tms.get("WebMercatorQuad"))
+    tms = morecantile.tms.get("WebMercatorQuad")
+    tileset = AffineTileset.from_tms(tms)
     assert tileset.crs.to_epsg() == 3857
-    assert tileset.bounds == pytest.approx(
-        (
-            -20037508.342789244,
-            -20037508.342789244,
-            20037508.342789244,
-            20037508.342789244,
-        ),
-    )
+    assert len(tileset.levels) == len(tms.tileMatrices)
 
 
 def test_from_tms_bottom_left_origin():
