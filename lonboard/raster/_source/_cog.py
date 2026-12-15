@@ -142,7 +142,7 @@ class COGSource(RasterSource["Tile"]):
         source` gives the bands of a file of four.
 
         Returns:
-            The expression, of [raster-expr](https://pypi.org/project/raster-expr/).
+            The expression, an [`Expr`][raster_expr.Expr] of raster-expr.
 
         Raises:
             ImportError: If raster-expr is not installed.

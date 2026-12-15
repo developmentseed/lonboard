@@ -355,8 +355,8 @@ class RasterLayer(BaseLayer, Generic[T]):
 
         Keyword Args:
             render: The color of each pixel: an expression of the bands of `source`
-                that ends in `rx.rgb` or `rx.rgba` of
-                [raster-expr](https://pypi.org/project/raster-expr/). Set
+                that ends in [`rx.rgb`][raster_expr.rgb] or
+                [`rx.rgba`][raster_expr.rgba] of raster-expr. Set
                 [`render`][lonboard.RasterLayer.render] later to draw another
                 expression.
             kwargs: Other attributes of the layer, such as `opacity`.
@@ -726,9 +726,9 @@ class RasterLayer(BaseLayer, Generic[T]):
     render = RasterRenderTrait()
     """What the layer draws.
 
-    For a layer of a source, this is a color of `rx.rgb` or `rx.rgba` of
-    [raster-expr](https://pypi.org/project/raster-expr/): an expression of the bands of
-    the source. Set a new color, and the map draws it at once. The browser runs the
+    For a layer of a source, this is a color of [`rx.rgb`][raster_expr.rgb] or
+    [`rx.rgba`][raster_expr.rgba] of raster-expr: an expression of the bands of the
+    source. Set a new color, and the map draws it at once. The browser runs the
     new shader on the tiles that it has, with no new request to Python. Each tile
     keeps its old colors until its new colors are ready.
 

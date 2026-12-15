@@ -215,6 +215,7 @@ plugins:
             - https://developmentseed.org/morecantile/objects.inv
             - https://developmentseed.org/obspec/latest/objects.inv
             - https://developmentseed.org/obstore/latest/objects.inv
+            - https://developmentseed.org/raster-expr/python/latest/objects.inv
             - https://docs.python.org/3/objects.inv
             - https://duckdb.org/docs/2.0/clients/python/reference/objects.inv
             - https://fiona.readthedocs.io/en/stable/objects.inv
