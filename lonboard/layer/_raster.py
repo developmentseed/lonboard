@@ -166,14 +166,23 @@ async def _handle_tile_request(
         if widget.debug:
             output.append_stdout(f"Fetching tile at x={x}, y={y}, z={z}\n")
 
-        loaded_tile = await widget._fetch_tile(x=x, y=y, z=z)
+        rendered: EncodedImage | TileArrays | None
+        match widget._drawing:
+            # An expression: the arrays of the tile that the shader of the page
+            # reads, and no other array of the source.
+            case Expression(source=source):
+                rendered = await source._fetch_arrays(x, y, z, _array_names(content))
+            # A callback: the image that it renders of the tile.
+            case Callback(render_tile=render_tile):
+                loaded_tile = await widget._fetch_tile(x=x, y=y, z=z)
 
-        # TODO: put rendering in thread pool?
-        with (
-            redirect_stdout(output.open_stdout()),  # type: ignore
-            redirect_stderr(output.open_stderr()),  # type: ignore
-        ):
-            rendered = widget._render_tile(loaded_tile)
+                # TODO: put rendering in thread pool?
+                with (
+                    redirect_stdout(output.open_stdout()),  # type: ignore
+                    redirect_stderr(output.open_stderr()),  # type: ignore
+                ):
+                    rendered = render_tile(loaded_tile)
+
         if isinstance(rendered, TileArrays):
             _send_tile_arrays(widget, msg["id"], rendered)
             return
@@ -216,6 +225,21 @@ async def _handle_tile_request(
                 "response": {"error": error_msg},
             },
         )
+
+
+def _array_names(content: dict[str, Any]) -> list[str]:
+    """Return the names of the arrays that a tile request of an expression asks for.
+
+    The page names the arrays that its shader reads, so the reply fits that shader,
+    also when `render` changes after the request.
+    """
+    names = content.get("arrays")
+    if not isinstance(names, list) or not all(isinstance(name, str) for name in names):
+        raise ValueError(
+            f"A tile request of an expression names the arrays that its shader reads, and this request has {names!r}",
+        )
+
+    return names
 
 
 def _send_tile_arrays(widget: RasterLayer, msg_id: str, tile: TileArrays) -> None:
@@ -465,16 +489,6 @@ class RasterLayer(BaseLayer, Generic[T]):
         self.on_msg(handle_anywidget_dispatch)
         self._bounds = bounds
         self._center = center
-
-    def _render_tile(self, tile: T) -> EncodedImage | TileArrays | None:
-        """Return what the browser draws a tile with."""
-        match self._drawing:
-            # An expression: the arrays of the tile, which the browser runs it on.
-            case Expression(source=source):
-                return source._tile_arrays(tile)
-            # A callback: the image that it renders.
-            case Callback(render_tile=render_tile):
-                return render_tile(tile)
 
     @observe("render")
     def _send_drawing(self, _change: dict[str, Any]) -> None:

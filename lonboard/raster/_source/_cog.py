@@ -14,11 +14,14 @@ from lonboard.raster._source._base import (
     TileArray,
     TileArrays,
     TileMask,
+    _no_array_err,
     _require_raster_expr,
     _storage_type_of,
 )
 
 if TYPE_CHECKING:
+    from collections.abc import Sequence
+
     from async_geotiff import GeoTIFF, Overview, Tile
     from raster_expr import Expr
     from raster_expr.client import Input
@@ -175,18 +178,37 @@ class COGSource(RasterSource["Tile"]):
             dims=dims,
         )
 
-    def _inputs(self) -> dict[str, Input]:
+    def _input(self, name: str) -> Input | None:
         from raster_expr.client import Program
+
+        if name != self._name:
+            return None
 
         # A program gives each array that it reads as an `Input`. One band of the
         # input of this source is a plane, which is a program of its own.
         band = self.to_expr()[0].astype("float32")
-        return Program(band).inputs
+        return Program(band).inputs[name]
 
     async def _fetch_tile(self, x: int, y: int, z: int) -> Tile:
         return await self._images[z].fetch_tile(x, y, boundless=False)
 
+    async def _fetch_arrays(
+        self,
+        x: int,
+        y: int,
+        z: int,
+        names: Sequence[str],
+    ) -> TileArrays:
+        # The source gives one array, so a shader that reads an array of the source
+        # reads that one.
+        for name in names:
+            if name != self._name:
+                raise _no_array_err(name)
+
+        return self._tile_arrays(await self._fetch_tile(x, y, z))
+
     def _tile_arrays(self, tile: Tile) -> TileArrays:
+        """Return the array of a tile, in the order of the bytes of the input, and its mask."""
         array = tile.array
 
         # Async-GeoTIFF gives the dimensions (band, y, x), as a view of the bytes of

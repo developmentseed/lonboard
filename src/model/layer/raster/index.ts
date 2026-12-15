@@ -329,6 +329,9 @@ export class RasterModel extends BaseLayerModel {
           tile: {
             index: { x, y, z },
           },
+          // Python sends these arrays and no other, so the reply fits the
+          // shader of this runner, also when `render` changes meanwhile.
+          arrays: runner.inputNames,
         },
         MSG_KIND,
         { signal, timeout: 10000 },

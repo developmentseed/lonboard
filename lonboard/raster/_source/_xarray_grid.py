@@ -1,8 +1,8 @@
-"""The grid of an xarray `DataArray`: its dims, transform, CRS, tiles and loading.
+"""The grid of xarray data: its dims, variables, transform, CRS, tiles and loading.
 
-`XarraySource` builds its tileset with these functions. Each one takes one
-array, and the levels of a multiscale tree use them too. `multiscale_levels`
-reads the levels of a tree.
+`XarraySource` builds its tileset with these functions. A function of the grid
+takes one array or one `Dataset`, and the levels of a multiscale tree use them
+too. `multiscale_levels` reads the levels of a tree.
 """
 
 from __future__ import annotations
@@ -10,7 +10,7 @@ from __future__ import annotations
 import asyncio
 import math
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, TypeVar
 
 import numpy as np
 from pyproj import CRS
@@ -29,15 +29,22 @@ if TYPE_CHECKING:
 BAND_DIM = "band"
 """The name of the dim of the bands of a `(band, y, x)` array."""
 
+XarrayData = TypeVar("XarrayData", "xr.DataArray", "xr.Dataset")
+"""A `DataArray` or a `Dataset`, which a function of the grid returns as it takes it."""
 
-def spatial_dims(da: xr.DataArray) -> tuple[Hashable, Hashable]:
+
+def spatial_dims(
+    da: xr.DataArray,
+    *,
+    subject: str = "The DataArray",
+) -> tuple[Hashable, Hashable]:
     """Return the `(y, x)` dims of `da`: its last two.
 
     The dims of `da` are `(y, x)` or `(band, y, x)`. Each other dim must be
-    selected away first.
+    selected away first. `subject` names `da` in an error.
     """
     if not (da.ndim == 2 or (da.ndim == 3 and da.dims[0] == BAND_DIM)):
-        raise _dims_err(da)
+        raise _dims_err(da, subject)
 
     y_dim, x_dim = da.dims[-2], da.dims[-1]
     if _is_axis(da, y_dim, _LON_NAMES, "degrees_east") and _is_axis(
@@ -55,11 +62,11 @@ def spatial_dims(da: xr.DataArray) -> tuple[Hashable, Hashable]:
     return y_dim, x_dim
 
 
-def _dims_err(da: xr.DataArray) -> ValueError:
+def _dims_err(da: xr.DataArray, subject: str) -> ValueError:
     """Return the error of an array whose dims are not `(y, x)` or `(band, y, x)`."""
     message = (
-        "XarraySource takes a DataArray with the dims (y, x) or (band, y, x), and "
-        f"this one has the dims {tuple(da.dims)}."
+        f"{subject} has the dims {tuple(da.dims)}, and XarraySource takes an array "
+        "with the dims (y, x) or (band, y, x)."
     )
     others = [dim for dim in da.dims[:-2] if dim != BAND_DIM]
     if BAND_DIM in da.dims[-2:]:
@@ -85,7 +92,52 @@ def _is_regular(values: np.ndarray, step: float) -> bool:
     return bool(np.allclose(diffs, step, rtol=1e-6, atol=atol))
 
 
-def _regular_step(da: xr.DataArray, dim: Hashable) -> float:
+def dataset_variables(
+    ds: xr.Dataset,
+    *,
+    where: str = "the Dataset",
+) -> dict[str, xr.DataArray]:
+    """Return the variables of a source of `ds`, by their names.
+
+    A variable of a source is a data variable with two dims or more, and each one
+    has the spatial dims of the others. A data variable with fewer dims is not a
+    variable of a source, such as a grid mapping that xarray did not decode as a
+    coordinate. `where` names `ds` in an error.
+    """
+    variables: dict[str, xr.DataArray] = {}
+    for name, da in ds.data_vars.items():
+        if da.ndim < 2:
+            continue
+
+        # A source of a Dataset takes an integer as a band of an array, and a
+        # string as the name of a variable. A name is a value of the Dataset, so
+        # its error is a `ValueError`.
+        if not isinstance(name, str):
+            raise ValueError(  # noqa: TRY004
+                f"The data variable {name!r} of {where} has a name that is not a string. Rename it, such as with ds.rename({{{name!r}: 'name'}}).",
+            )
+
+        dims = spatial_dims(da, subject=f"The variable {name!r} of {where}")
+        if variables:
+            first, first_da = next(iter(variables.items()))
+            first_dims = spatial_dims(first_da)
+            if dims != first_dims:
+                raise ValueError(
+                    f"The variables {first!r} and {name!r} of {where} have the spatial dims {first_dims} and {dims}, and the arrays of a source are on one grid. Select the variables of one grid first, such as ds[[{first!r}]].",
+                )
+
+        variables[name] = da
+
+    if not variables:
+        names = ", ".join(map(repr, ds.data_vars)) or "none"
+        raise ValueError(
+            f"{where[0].upper()}{where[1:]} has no data variable with the dims (y, x) or (band, y, x). Its data variables are {names}.",
+        )
+
+    return variables
+
+
+def _regular_step(da: xr.DataArray | xr.Dataset, dim: Hashable) -> float:
     """Return the spacing of the 1-D coordinate on `dim`; raise if it is missing or uneven."""
     if dim not in da.coords:
         raise ValueError(
@@ -113,7 +165,7 @@ def _regular_step(da: xr.DataArray, dim: Hashable) -> float:
 
 
 def coordinate_transform(
-    da: xr.DataArray,
+    da: xr.DataArray | xr.Dataset,
     y_dim: Hashable,
     x_dim: Hashable,
 ) -> Affine:
@@ -127,7 +179,7 @@ def coordinate_transform(
     return Affine(step_x, 0.0, x0, 0.0, step_y, y0)
 
 
-def geozarr_crs(node: xr.DataArray | xr.DataTree) -> CRS | None:
+def geozarr_crs(node: xr.DataArray | xr.Dataset | xr.DataTree) -> CRS | None:
     """Return the CRS from GeoZarr `proj:code`, `proj:wkt2` or `proj:projjson` attrs."""
     attrs = node.attrs
     if "proj:code" in attrs:
@@ -183,7 +235,29 @@ def find_crs(da: xr.DataArray) -> CRS:
     )
 
 
-def roll_longitude(da: xr.DataArray, x_dim: Hashable) -> xr.DataArray:
+def dataset_crs(ds: xr.Dataset) -> CRS:
+    """Return the CRS of `ds`, a Dataset of the variables of a source.
+
+    The GeoZarr attrs of `ds` give the CRS of each variable. Else `find_crs` gives
+    the CRS of each variable, and the variables have one CRS.
+    """
+    crs = geozarr_crs(ds)
+    if crs is not None:
+        return crs
+
+    (first, first_da), *others = ds.data_vars.items()
+    crs = find_crs(first_da)
+    for name, da in others:
+        other_crs = find_crs(da)
+        if not other_crs.equals(crs, ignore_axis_order=True):
+            raise ValueError(
+                f"The variables {first!r} and {name!r} of the Dataset have two CRSs, {crs.name!r} and {other_crs.name!r}. Pass crs= to choose one.",
+            )
+
+    return crs
+
+
+def roll_longitude(da: XarrayData, x_dim: Hashable) -> XarrayData:
     """Move a 0 to 360 longitude coordinate to -180 to 180, lazily.
 
     Left alone when there is no coordinate, or when rolling would split the
@@ -191,12 +265,12 @@ def roll_longitude(da: xr.DataArray, x_dim: Hashable) -> xr.DataArray:
     """
     if x_dim not in da.coords:
         return da
-    lon = da[x_dim]
+    lon = da.coords[x_dim]
     if float(lon.max()) <= 180:
         return da
 
     rolled = da.assign_coords({x_dim: ((lon + 180) % 360) - 180}).sortby(x_dim)
-    values = np.asarray(rolled[x_dim].values)
+    values = np.asarray(rolled.coords[x_dim].values)
     step = (float(values[-1]) - float(values[0])) / (len(values) - 1)
     if not _is_regular(values, step):
         return da
@@ -302,44 +376,52 @@ def default_min_zoom(level: AffineLevel, mpu: float, center_lat: float) -> int:
 
 @dataclass(frozen=True)
 class MultiscaleLevel:
-    """One level of a multiscale tree: the array of its group, and where it is."""
+    """One level of a multiscale tree: the variables of its group, and where it is."""
 
     asset: str
     """The path of the group of the level, from the root of the tree."""
 
-    array: xr.DataArray
-    """The data variable of the group that the source draws."""
+    dataset: xr.Dataset
+    """The variables of the group that a source reads, and no other data variable."""
 
     transform: Affine
-    """The affine transform from the edges of the pixels of `array` to the CRS."""
+    """The affine transform from the edges of the pixels of `dataset` to the CRS."""
 
 
-def multiscale_levels(tree: xr.DataTree, variable: str) -> list[MultiscaleLevel]:
+def multiscale_levels(tree: xr.DataTree) -> list[MultiscaleLevel]:
     """Return each level of a GeoZarr multiscale tree, in the order of its layout.
 
     The `multiscales` layout of the root names the group of each level, and the
-    array of a level is the data variable `variable` of its group. The transform of
-    a level is the `spatial:transform` of its item of the layout, or comes from the
-    coordinates of the array. Each level has the dims of the others.
+    variables of a level are those that `dataset_variables` gives for the Dataset of
+    its group. The transform of a level is the `spatial:transform` of its item of the
+    layout, or comes from the coordinates of the level. Each level has the variables
+    of the others, with the same dims and bands.
     """
     levels = []
     for item in _layout_items(tree):
         asset = _asset_of(item)
-        array = _level_array(tree, asset, variable)
+        dataset = _level_dataset(tree, asset)
         level = MultiscaleLevel(
             asset=asset,
-            array=array,
-            transform=_level_transform(tree, item, asset, array),
+            dataset=dataset,
+            transform=_level_transform(tree, item, asset, dataset),
         )
         levels.append(level)
 
     first, *others = levels
     for level in others:
-        same_bands = level.array.sizes.get(BAND_DIM) == first.array.sizes.get(BAND_DIM)
-        if level.array.dims != first.array.dims or not same_bands:
+        if set(level.dataset.data_vars) != set(first.dataset.data_vars):
             raise ValueError(
-                f"The level {level.asset!r} of the tree has {_dims_and_bands(level.array)}, and the level {first.asset!r} has {_dims_and_bands(first.array)}. Each level of a multiscale tree has the dims and the bands of the others.",
+                f"The level {level.asset!r} of the tree has the variables {_names(level.dataset)}, and the level {first.asset!r} has {_names(first.dataset)}. Each level of a multiscale tree has the variables of the others.",
             )
+
+        for name, array in level.dataset.data_vars.items():
+            first_array = first.dataset[name]
+            same_bands = array.sizes.get(BAND_DIM) == first_array.sizes.get(BAND_DIM)
+            if array.dims != first_array.dims or not same_bands:
+                raise ValueError(
+                    f"The variable {name!r} of the level {level.asset!r} of the tree has {_dims_and_bands(array)}, and of the level {first.asset!r} {_dims_and_bands(first_array)}. Each level of a multiscale tree has the dims and the bands of the others.",
+                )
 
     return levels
 
@@ -347,15 +429,14 @@ def multiscale_levels(tree: xr.DataTree, variable: str) -> list[MultiscaleLevel]
 def tree_crs(tree: xr.DataTree, level: MultiscaleLevel) -> CRS:
     """Return the CRS of a multiscale tree, from its GeoZarr attrs or from a level.
 
-    The `proj:*` attrs of the root are the CRS of each level, and the group of a
-    level can give them too. Else `find_crs` reads the array of `level`.
+    The `proj:*` attrs of the root are the CRS of each level. Else `dataset_crs`
+    reads the group of `level`: its own `proj:*` attrs, or its variables.
     """
-    for node in (tree, tree[level.asset]):
-        crs = geozarr_crs(node)
-        if crs is not None:
-            return crs
+    crs = geozarr_crs(tree)
+    if crs is not None:
+        return crs
 
-    return find_crs(level.array)
+    return dataset_crs(level.dataset)
 
 
 def _layout_items(tree: xr.DataTree) -> list[Mapping[str, Any]]:
@@ -385,8 +466,8 @@ def _asset_of(item: Mapping[str, Any]) -> str:
     return asset
 
 
-def _level_array(tree: xr.DataTree, asset: str, variable: str) -> xr.DataArray:
-    """Return the data variable `variable` of the group that `asset` names."""
+def _level_dataset(tree: xr.DataTree, asset: str) -> xr.Dataset:
+    """Return the variables of a source of the group that `asset` names, as a Dataset."""
     import xarray as xr
 
     try:
@@ -400,23 +481,19 @@ def _level_array(tree: xr.DataTree, asset: str, variable: str) -> xr.DataArray:
     # `ValueError`, as each other error of the layout is.
     if not isinstance(node, xr.DataTree):
         raise ValueError(  # noqa: TRY004
-            f"The level {asset!r} of the multiscales layout is an array, and each level of a tree is a group that holds its array as a data variable.",
+            f"The level {asset!r} of the multiscales layout is an array, and each level of a tree is a group that holds its arrays as data variables.",
         )
 
-    if variable not in node.data_vars:
-        names = ", ".join(map(repr, node.data_vars))
-        raise ValueError(
-            f"The level {asset!r} of the tree has no data variable {variable!r}. Its data variables are {names}.",
-        )
-
-    return node.data_vars[variable]
+    dataset = node.to_dataset()
+    variables = dataset_variables(dataset, where=f"the level {asset!r} of the tree")
+    return dataset[list(variables)]
 
 
 def _level_transform(
     tree: xr.DataTree,
     item: Mapping[str, Any],
     asset: str,
-    array: xr.DataArray,
+    dataset: xr.Dataset,
 ) -> Affine:
     """Return the transform of a level: its `spatial:transform`, else from its coordinates."""
     from affine import Affine
@@ -442,13 +519,18 @@ def _level_transform(
 
         return Affine(*values)
 
-    y_dim, x_dim = spatial_dims(array)
+    y_dim, x_dim = spatial_dims(next(iter(dataset.data_vars.values())))
     try:
-        return coordinate_transform(array, y_dim, x_dim)
+        return coordinate_transform(dataset, y_dim, x_dim)
     except ValueError as error:
         raise ValueError(
             f"The level {asset!r} of the tree has no spatial:transform in the multiscales layout, and its coordinates give no grid. Give its item of the layout a spatial:transform.",
         ) from error
+
+
+def _names(dataset: xr.Dataset) -> str:
+    """Return the names of the variables of `dataset`, as an error names them."""
+    return ", ".join(map(repr, dataset.data_vars))
 
 
 def _dims_and_bands(array: xr.DataArray) -> str:
@@ -470,7 +552,7 @@ class WindowLoader:
     def __init__(self, *, use_async: bool) -> None:
         self.use_async = use_async
 
-    async def load(self, window: xr.DataArray) -> xr.DataArray:
+    async def load(self, window: xr.Dataset) -> xr.Dataset:
         """Return `window` with its data in memory."""
         if self.use_async:
             try:
