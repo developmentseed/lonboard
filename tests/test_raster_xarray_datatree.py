@@ -284,7 +284,7 @@ def test_a_data_tree_in_the_constructor_names_from_datatree():
 
 def test_from_datatree_refuses_a_data_array_with_how_to_make_its_source():
     with pytest.raises(TypeError, match=r"XarraySource\(data\)"):
-        XarraySource.from_datatree(global_da(), variable="v")
+        XarraySource.from_datatree(global_da(), variable="v")  # type: ignore[arg-type]
 
 
 def test_a_tree_with_no_multiscales_layout_names_the_convention():

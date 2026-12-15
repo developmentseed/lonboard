@@ -10,10 +10,13 @@ import pytest
 from affine import Affine
 from pyproj import CRS
 
-xr = pytest.importorskip("xarray")
+if TYPE_CHECKING:
+    import xarray as xr
+else:
+    xr = pytest.importorskip("xarray")
 
-from lonboard.raster import AffineLevel  # noqa: E402
-from lonboard.raster._source._xarray_grid import (  # noqa: E402
+from lonboard.raster import AffineLevel
+from lonboard.raster._source._xarray_grid import (
     WindowLoader,
     chunk_tile_size,
     coordinate_transform,
@@ -290,15 +293,15 @@ class _Stub:
 def test_loader_uses_load_async():
     loader = WindowLoader(use_async=True)
     stub = _Stub(async_raises=False)
-    assert asyncio.run(loader.load(stub)) is stub
+    assert asyncio.run(loader.load(stub)) is stub  # type: ignore[arg-type]
     assert stub.calls == ["async"]
 
 
 def test_loader_falls_back_to_thread_permanently():
     loader = WindowLoader(use_async=True)
     first, second = _Stub(async_raises=True), _Stub(async_raises=True)
-    asyncio.run(loader.load(first))
-    asyncio.run(loader.load(second))
+    asyncio.run(loader.load(first))  # type: ignore[arg-type]
+    asyncio.run(loader.load(second))  # type: ignore[arg-type]
     assert first.calls == ["async", "sync"]
     assert second.calls == ["sync"]
 
@@ -306,5 +309,5 @@ def test_loader_falls_back_to_thread_permanently():
 def test_loader_thread_path_for_dask():
     loader = WindowLoader(use_async=False)
     stub = _Stub(async_raises=False)
-    asyncio.run(loader.load(stub))
+    asyncio.run(loader.load(stub))  # type: ignore[arg-type]
     assert stub.calls == ["sync"]
