@@ -34,7 +34,7 @@ from lonboard.raster import (
     RasterTileset,
 )
 from lonboard.raster._drawing import Callback, Expression
-from lonboard.raster._source import TileArrays, _require_raster_expr
+from lonboard.raster._source import TileArrays
 from lonboard.traits import ProjectionTrait, RasterRenderTrait, RasterTilesetTrait
 
 if TYPE_CHECKING:
@@ -91,7 +91,7 @@ class FetchTile(Protocol[Tile_co]):
 
 
 class RenderTile(Protocol[Tile_contra]):
-    """Protocol for the user-defined `render` callback of `from_geotiff` and `from_xarray`."""
+    """Protocol for the user-defined `render` callback of a layer."""
 
     def __call__(self, tile: Tile_contra) -> EncodedImage | None:
         """Render a tile.
@@ -326,17 +326,23 @@ class RasterLayer(BaseLayer, Generic[T]):
         source: RasterSource[T],
         /,
         *,
-        render: Color,
+        render: Color | RenderTile[T],
         **kwargs: Unpack[RasterLayerKwargs],
     ) -> None:
-        """Create a RasterLayer that draws an expression of a source.
+        """Create a RasterLayer that draws a source.
 
-        Python compiles the expression to a shader, and the browser runs the shader
-        on the GPU for each tile, with
-        [WebGPU](https://developer.mozilla.org/en-US/docs/Web/API/WebGPU_API). The
-        tiles of the source go to the browser as they are, and the browser draws the
-        colors of the shader. The page of the map needs a browser with WebGPU, on
-        HTTPS or on `localhost`.
+        `render` draws each tile of the source in one of two ways:
+
+        - A color of [raster-expr](https://pypi.org/project/raster-expr/). Python
+          compiles the expression to a shader, and the browser runs the shader on
+          the GPU for each tile, with
+          [WebGPU](https://developer.mozilla.org/en-US/docs/Web/API/WebGPU_API). The
+          tiles of the source go to the browser as they are, and the browser draws
+          the colors of the shader. The page of the map needs a browser with WebGPU,
+          on HTTPS or on `localhost`.
+        - A callback, which renders each tile in Python as an
+          [EncodedImage][lonboard.raster.EncodedImage]. The browser draws the image.
+          This needs neither raster-expr nor WebGPU.
 
         !!! warning
             Expressions are experimental. This API can change in a later version.
@@ -362,28 +368,34 @@ class RasterLayer(BaseLayer, Generic[T]):
                 [COGSource][lonboard.raster.COGSource].
 
         Keyword Args:
-            render: The color of each pixel: an expression of the bands of `source`
-                that ends in `rx.rgb` or `rx.rgba` of
-                [raster-expr](https://pypi.org/project/raster-expr/). Set
-                [`render`][lonboard.RasterLayer.render] later to draw another
-                expression.
+            render: The color of each pixel, or a callback that renders a tile.
+
+                A color is an expression of the bands of `source` that ends in
+                `rx.rgb` or `rx.rgba` of raster-expr.
+
+                A callback takes a tile of `source`, such as a
+                [Tile][async_geotiff.Tile] of a `COGSource`, and returns an
+                [EncodedImage][lonboard.raster.EncodedImage], or `None` for a tile
+                with nothing to draw.
+
+                Set [`render`][lonboard.RasterLayer.render] later to draw another
+                color, or another callback.
             kwargs: Other attributes of the layer, such as `opacity`.
 
         Raises:
             TypeError: If `source` is not a source, such as a `GeoTIFF` in place of a
                 `COGSource`.
-            TraitError: If `render` is not a color of `rx.rgb` or `rx.rgba`, or if it
-                reads an array that `source` does not give, such as the input of
-                another source.
-            ImportError: If raster-expr is not installed.
+            TraitError: If `render` is neither a color of `rx.rgb` or `rx.rgba` nor a
+                callback, or if a color reads an array that `source` does not give,
+                such as the input of another source.
+            ImportError: If `render` is not a callback and raster-expr is not
+                installed.
 
         """
         if not isinstance(source, RasterSource):
             raise TypeError(
                 f"RasterLayer takes a source, such as COGSource(geotiff), and not {type(source).__name__!r}",
             )
-
-        _require_raster_expr()
 
         # The trait `render` parses the color with the source, so the error of an
         # expression that does not fit its source comes at this line, before the
@@ -478,9 +490,10 @@ class RasterLayer(BaseLayer, Generic[T]):
                         program,
                         self._parameters.values(),
                     )
-                # A callback: Python renders each new tile with it.
+                # A callback: no shader, and Python renders each new tile with it.
+                # The widgets stay, for a later expression of their parameters.
                 case Callback():
-                    pass
+                    self._shader = None
 
             self._render_version += 1
 
@@ -814,23 +827,24 @@ class RasterLayer(BaseLayer, Generic[T]):
     render = RasterRenderTrait()
     """What the layer draws.
 
-    For a layer of a source, this is a color of `rx.rgb` or `rx.rgba` of
+    For a layer of a color, this is a color of `rx.rgb` or `rx.rgba` of
     [raster-expr](https://pypi.org/project/raster-expr/): an expression of the bands of
     the source. Set a new color, and the map draws it at once. The browser runs the
     new shader on the tiles that it has, with no new request to Python. Each tile
     keeps its old colors until its new colors are ready.
 
-    For a layer of [from_geotiff][lonboard.RasterLayer.from_geotiff],
+    For a layer of a callback, this is the callback that renders each tile: the
+    `render` of a source, or of [from_geotiff][lonboard.RasterLayer.from_geotiff],
     [from_pmtiles][lonboard.RasterLayer.from_pmtiles] or
-    [from_xarray][lonboard.RasterLayer.from_xarray], this is the callback that
-    renders each tile. Set a new callback, and the browser asks Python for each tile
-    in view again, with the new callback.
+    [from_xarray][lonboard.RasterLayer.from_xarray]. Set a new callback, and the
+    browser asks Python for each tile in view again, with the new callback.
 
     A value that the layer cannot draw raises a `TraitError` at the line of the
     assignment, and the layer keeps the value that it had. Such a value is a color
-    that reads an array that the source does not give, or a color for a layer of a
-    callback. If the browser cannot run the shader of a new color, the map shows the
-    error, and it keeps the old colors. `render` is then the new color.
+    that reads an array that the source does not give, a callback for a layer of a
+    color, or a color for a layer of a callback. If the browser cannot run the shader
+    of a new color, the map shows the error, and it keeps the old colors. `render` is
+    then the new color.
 
     !!! warning
         Expressions are experimental. This API can change in a later version.

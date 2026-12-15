@@ -131,9 +131,8 @@ class RasterRenderTrait(FixedErrorTraitType):
     This allows as input:
 
     - For a layer of a source, a color of `rx.rgb` or `rx.rgba` of raster-expr that
-      reads only the arrays of the source.
-    - For a layer of `from_geotiff`, `from_pmtiles` or `from_xarray`, a callback that
-      renders a tile.
+      reads only the arrays of the source, or a callback that renders a tile.
+    - For a layer of `from_geotiff` or `from_pmtiles`, a callback that renders a tile.
 
     The trait parses each value one time, with the layer, and keeps the result on the
     layer as `_drawing`. The observer of `render` sends it to the browser. traitlets
@@ -143,11 +142,14 @@ class RasterRenderTrait(FixedErrorTraitType):
 
     def validate(self, obj: RasterLayer, value: Any) -> Any:
         match obj._source:
-            # A layer of `from_geotiff`, `from_pmtiles` or `from_xarray` draws the images
-            # of a callback.
+            # A layer of `from_geotiff` or `from_pmtiles` draws the images of a
+            # callback.
             case None:
                 drawing = self._parse_callback(obj, value)
-            # A layer of a source draws an expression of the arrays of the source.
+            # A layer of a source draws the images of a callback, or an expression of
+            # the arrays of the source. A color of raster-expr is not callable.
+            case _ if callable(value):
+                drawing = self._parse_callback(obj, value)
             case source:
                 drawing = self._parse_color(obj, source, value)
 
@@ -161,15 +163,21 @@ class RasterRenderTrait(FixedErrorTraitType):
         value: Any,
     ) -> Expression:
         """Parse a color into its program and its shader."""
-        from raster_expr import Color
-        from raster_expr.client import Program
-
         # `lonboard.raster` imports `lonboard.traits`, so this module imports from
         # it at the call, and not at the top.
         from lonboard.raster._drawing import Expression
+        from lonboard.raster._source import _require_raster_expr
+
+        _require_raster_expr()
+        from raster_expr import Color
+        from raster_expr.client import Program
 
         if not isinstance(value, Color):
-            self.error(obj, value, info="a color of rx.rgb or rx.rgba")
+            self.error(
+                obj,
+                value,
+                info="a color of rx.rgb or rx.rgba, or a callback that renders a tile",
+            )
 
         # raster-expr refuses a color that it cannot compile, and the source refuses an
         # array that it does not give. Each error names its cause.

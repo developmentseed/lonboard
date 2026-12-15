@@ -43,6 +43,10 @@ def render_nothing(tile: Tile) -> EncodedImage | None:  # noqa: ARG001
     return None
 
 
+def render_image(tile: Tile) -> EncodedImage:  # noqa: ARG001
+    return EncodedImage(data=b"an image", media_type="image/png")
+
+
 def wrong_value(source: COGSource, other: COGSource, kind: str) -> Any:
     """Return a value of `kind` that a layer of `source` refuses."""
     match kind:
@@ -53,15 +57,12 @@ def wrong_value(source: COGSource, other: COGSource, kind: str) -> Any:
         # A color of the arrays of another source.
         case "color of another source":
             return rx.rgb(*other)
-        # A callback, which a layer of a source does not draw.
-        case "callback":
-            return render_nothing
         # A kind that this test file does not have.
         case _:
             raise ValueError(kind)
 
 
-@pytest.mark.parametrize("kind", ["expression", "color of another source", "callback"])
+@pytest.mark.parametrize("kind", ["expression", "color of another source"])
 def test_a_layer_of_a_source_refuses_a_value_at_construction_and_at_assignment(
     tmp_path,
     kind,
@@ -76,6 +77,51 @@ def test_a_layer_of_a_source_refuses_a_value_at_construction_and_at_assignment(
         layer.render = value
 
     assert str(at_assignment.value) == str(at_construction.value)
+
+
+def test_a_layer_of_a_source_refuses_a_value_that_is_not_a_color_or_a_callback(
+    tmp_path,
+):
+    source = open_source(tmp_path)
+
+    with pytest.raises(TraitError, match="or a callback that renders a tile"):
+        RasterLayer(source, render="viridis")
+
+
+def test_a_callback_after_a_color_renders_the_next_tiles(tmp_path):
+    source = open_source(tmp_path)
+    layer = RasterLayer(source, render=rx.rgb(*source))
+    version = layer._render_version
+
+    layer.render = render_image
+    response, buffers, _ = reply_of_first_tile(layer)
+    assert (response["type"], buffers) == ("encoded-image", [b"an image"])
+    assert (layer._shader, layer._render_version) == (None, version + 1)
+
+
+def test_a_color_after_a_callback_sends_the_arrays_of_the_next_tiles(tmp_path):
+    source = open_source(tmp_path)
+    color = rx.rgb(*source)
+    layer = RasterLayer(source, render=render_image)
+
+    layer.render = color
+    response, _, _ = reply_of_first_tile(layer)
+    assert (response["type"], layer._shader) == (
+        "arrays",
+        Program(color).compile().to_json(),
+    )
+
+
+def test_a_widget_stays_through_a_callback_for_a_later_color(tmp_path):
+    source = open_source(tmp_path)
+    threshold = rx.param(100.0)
+    color = threshold_color(source, threshold)
+    layer = RasterLayer(source, render=color)
+    widget = layer.parameter(threshold)
+
+    layer.render = render_image
+    layer.render = color
+    assert layer.parameter(threshold) is widget
 
 
 def test_a_layer_of_a_callback_refuses_a_color_at_construction_and_at_assignment(
@@ -209,10 +255,15 @@ def test_a_new_callback_renders_the_next_tiles(tmp_path):
     layer = RasterLayer.from_geotiff(open_geotiff(path), render=render_nothing)
     version = layer._render_version
 
-    def render_image(tile: Tile) -> EncodedImage:  # noqa: ARG001
-        return EncodedImage(data=b"an image", media_type="image/png")
-
     layer.render = render_image
     response, buffers, _ = reply_of_first_tile(layer)
     assert (response["type"], buffers) == ("encoded-image", [b"an image"])
     assert (layer.render, layer._render_version) == (render_image, version + 1)
+
+
+def test_a_new_callback_of_a_layer_of_a_source_renders_the_next_tiles(tmp_path):
+    layer = RasterLayer(open_source(tmp_path), render=render_nothing)
+
+    layer.render = render_image
+    response, buffers, _ = reply_of_first_tile(layer)
+    assert (response["type"], buffers) == ("encoded-image", [b"an image"])

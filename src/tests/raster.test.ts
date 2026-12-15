@@ -74,3 +74,30 @@ describe("RasterModel affine levels", () => {
     expect(second!.levels[0].matrixWidth).toBe(2);
   });
 });
+
+describe("RasterModel render of the other kind", () => {
+  // The text of a shader, which the model keeps and does not parse until a tile
+  // loads.
+  const SHADER = '{"wgsl": ""}';
+
+  it.each([
+    { from: "a callback", to: "a color", old: null, new: SHADER },
+    { from: "a color", to: "a callback", old: SHADER, new: null },
+  ])("loads its tiles again when $to follows $from", (change) => {
+    const model = new FakeWidgetModel({
+      _crs: "EPSG:4326",
+      _tileset: [LEVEL],
+      _shader: change.old,
+      _render_version: 0,
+      _parameters: {},
+    });
+    const raster = new RasterModel(model.asWidgetModel(), vi.fn());
+    const before = raster.layerProps().id;
+
+    // Python sends the shader and the version of `render` in one message.
+    model.set("_shader", change.new);
+    model.set("_render_version", 1);
+
+    expect(raster.layerProps().id).not.toBe(before);
+  });
+});
