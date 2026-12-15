@@ -161,7 +161,7 @@ def test_affine_levels_tiles_render(page_session):
         return EncodedImage(data=tile, media_type="image/png")
 
     layer = RasterLayer._from_tiles(
-        _tileset=AffineTileset([level], CRS.from_epsg(4326)),
+        _tileset=AffineTileset([level], crs=CRS.from_epsg(4326)),
         _fetch_tile=fetch_tile,
         _render_tile=render_tile,
         _bounds=Bbox(-180.0, -90.0, 180.0, 90.0),

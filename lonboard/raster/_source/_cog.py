@@ -137,7 +137,7 @@ class COGSource(RasterSource["Tile"]):
                 )
                 for image in self._images
             ],
-            geotiff.crs,
+            crs=geotiff.crs,
         )
 
         transformer = Transformer.from_crs(geotiff.crs, "EPSG:4326", always_xy=True)

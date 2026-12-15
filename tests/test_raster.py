@@ -30,7 +30,7 @@ def test_serialize_tileset_matches_deck_gl_raster_options():
         tile_width=512,
         tile_height=256,
     )
-    tileset = AffineTileset([level], CRS.from_epsg(32612))
+    tileset = AffineTileset([level], crs=CRS.from_epsg(32612))
     assert serialize_tileset(tileset, None) == [
         {
             "affine": [10.0, 0.0, 300000.0, 0.0, 10.0, 3990240.0],
@@ -50,13 +50,13 @@ def test_serialize_tileset_none():
 def test_affine_tileset_bounds_is_union_of_levels():
     coarse = AffineLevel(Affine(2.0, 0.0, 0.0, 0.0, -2.0, 100.0), 10, 10, 512, 512)
     fine = AffineLevel(Affine(1.0, 0.0, 0.0, 0.0, -1.0, 100.0), 21, 20, 512, 512)
-    tileset = AffineTileset([coarse, fine], CRS.from_epsg(3857))
+    tileset = AffineTileset([coarse, fine], crs=CRS.from_epsg(3857))
     assert tileset.bounds == (0.0, 80.0, 21.0, 100.0)
 
 
 def test_affine_tileset_rejects_empty():
     with pytest.raises(ValueError, match="at least one level"):
-        AffineTileset([], CRS.from_epsg(3857))
+        AffineTileset([], crs=CRS.from_epsg(3857))
 
 
 async def _no_tile(x: int, y: int, z: int) -> None:  # noqa: ARG001
@@ -79,7 +79,7 @@ def _level() -> AffineLevel:
 
 def test_tileset_state():
     layer = RasterLayer._from_tiles(
-        _tileset=AffineTileset([_level()], CRS.from_epsg(4326)),
+        _tileset=AffineTileset([_level()], crs=CRS.from_epsg(4326)),
         _fetch_tile=_no_tile,
         _render_tile=_no_render,
     )

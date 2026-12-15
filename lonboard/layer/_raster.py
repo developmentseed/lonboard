@@ -725,7 +725,7 @@ class RasterLayer(BaseLayer, Generic[T]):
         )
 
         return RasterLayer._from_tiles(
-            _tileset=AffineTileset(levels, geotiff.crs),
+            _tileset=AffineTileset(levels, crs=geotiff.crs),
             _fetch_tile=geotiff_fetch_tile,
             _render_tile=render,
             _bounds=Bbox(*wgs84_bounds),
