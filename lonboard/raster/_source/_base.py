@@ -13,7 +13,7 @@ if TYPE_CHECKING:
     from raster_expr.client import Input, Program
 
     from lonboard._geoarrow.ops import Bbox
-    from lonboard.raster._models import RasterTileset
+    from lonboard.raster._models import AffineTileset
 
 
 T = TypeVar("T")
@@ -87,7 +87,7 @@ class RasterSource(ABC, Generic[T]):
         Expressions are experimental. This API can change in a later version.
     """
 
-    _tileset: RasterTileset
+    _tileset: AffineTileset
     """The tile grid of the data, with its coordinate reference system."""
 
     _bounds: Bbox

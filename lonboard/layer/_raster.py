@@ -31,11 +31,10 @@ from lonboard.raster import (
     EncodedImage,
     ParameterWidget,
     RasterSource,
-    RasterTileset,
 )
 from lonboard.raster._drawing import Callback, Expression
 from lonboard.raster._source import TileArrays, _require_raster_expr
-from lonboard.traits import ProjectionTrait, RasterRenderTrait, RasterTilesetTrait
+from lonboard.traits import AffineTilesetTrait, ProjectionTrait, RasterRenderTrait
 
 if TYPE_CHECKING:
     import sys
@@ -403,7 +402,7 @@ class RasterLayer(BaseLayer, Generic[T]):
     @staticmethod
     def _from_tiles(
         *,
-        _tileset: RasterTileset | None,
+        _tileset: AffineTileset | None,
         _fetch_tile: FetchTile[T],
         _render_tile: RenderTile[T],
         _bounds: Bbox | None = None,
@@ -416,7 +415,7 @@ class RasterLayer(BaseLayer, Generic[T]):
         `from_geotiff` and `from_pmtiles` make their layer with this function.
         """
         # A value that is not a tileset is left for the trait to reject.
-        if isinstance(_tileset, RasterTileset):
+        if isinstance(_tileset, AffineTileset):
             _crs = _tileset.crs
         elif _tileset is None and _crs is None:
             raise ValueError("Without a _tileset, _crs is required")
@@ -739,11 +738,11 @@ class RasterLayer(BaseLayer, Generic[T]):
 
     _layer_type = t.Unicode("raster")
 
-    _tileset: RasterTileset | None = RasterTilesetTrait(
+    _tileset: AffineTileset | None = AffineTilesetTrait(
         allow_none=True,
         default_value=None,
     ).tag(sync=True)  # type: ignore
-    """The tile grid, as a [RasterTileset][lonboard.raster.RasterTileset].
+    """The tile grid, as an [AffineTileset][lonboard.raster.AffineTileset].
 
     Its levels are coarsest first, and `fetch_tile` receives the index into
     `levels` as `z`. `None` means standard Web Mercator XYZ tiles, as PMTiles
