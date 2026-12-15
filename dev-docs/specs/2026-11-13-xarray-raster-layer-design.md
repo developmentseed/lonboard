@@ -1,7 +1,6 @@
 # `XarraySource` design
 
 **Date:** 2026-11-13
-**Branch:** `kyle/raster-affine-levels`
 **PRs:** [#1357](https://github.com/developmentseed/lonboard/pull/1357) (step 1). Steps 2 to 4 have no PR yet.
 **Status:** Step 1 is implemented in #1357, in review. Steps 2 to 4 are the design that Kyle decided on 2026-12-14. They are not implemented yet.
 **Scope:** Tile grids as affine levels, and `XarraySource` for `RasterLayer`. Not in scope: animation over extra dimensions, Zarr read in the browser, changes to deck.gl-raster.
