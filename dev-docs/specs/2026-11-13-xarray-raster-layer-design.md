@@ -1,14 +1,15 @@
 # `XarraySource` design
 
 **Date:** 2026-11-13
-**PRs:** [#1357](https://github.com/developmentseed/lonboard/pull/1357) (step 1), [#1358](https://github.com/developmentseed/lonboard/pull/1358) (step 2), [#1359](https://github.com/developmentseed/lonboard/pull/1359) (step 3), [#1360](https://github.com/developmentseed/lonboard/pull/1360) (step 4).
-**Status:** Step 1 is implemented in #1357, which is merged. Step 2 is implemented in #1358, step 3 in #1359 and step 4 in #1360, in review. Steps 2 to 4 are the design that Kyle decided on 2026-12-14.
+**PRs:** [#1357](https://github.com/developmentseed/lonboard/pull/1357) (step 1), [#1358](https://github.com/developmentseed/lonboard/pull/1358) (step 2), [#1359](https://github.com/developmentseed/lonboard/pull/1359) (step 3), [#1360](https://github.com/developmentseed/lonboard/pull/1360) (step 4), [#NNNN](https://github.com/developmentseed/lonboard/pull/NNNN) (the CF CRS finder of "Later steps").
+**Status:** Step 1 is implemented in #1357, which is merged. Step 2 is implemented in #1358, step 3 in #1359, step 4 in #1360 and the CF CRS finder in #NNNN, in review. Steps 2 to 4 are the design that Kyle decided on 2026-12-14.
 **Scope:** Tile grids as affine levels, and `XarraySource` for `RasterLayer`. Not in scope: animation over extra dimensions, Zarr read in the browser, changes to deck.gl-raster.
 **Amended:** 2026-11-16: affine levels became the only grid (`_tile_matrix_set` removed), given as a tileset, and a level of a multiscale tree must be a group.
 **Amended:** 2026-12-11: the names of `main` after the layer of an expression: `render`, `RasterLayer._from_tiles` and `RasterSource._tileset`.
 **Amended:** 2026-12-14: checked again against #1357 at `e416775`. `AffineTileset.from_tms` replaces `TileMatrixSetAdaptor` ("Let's prefer this to a new `TileMatrixSetAdaptor` public object"), a tileset has no `bounds`, and Python sorts the levels. `XarraySource` replaces `from_xarray`, so drawing data pixels on the GPU, a non-goal on 2026-11-13, is in scope.
 **Amended:** 2026-12-15: #1358 implements step 2. `XarraySource` takes `crs`, `transform` and `dtype`, and no `tile_size`: a tile follows the chunks of the array. The dims are `(y, x)` or `(band, y, x)`, with the dim of the bands named `band`, and NaN and `_FillValue` have the strict form of step 2 until Kyle decides.
 **Amended:** 2026-12-15: #1359 implements step 3 as a class method, `XarraySource.from_datatree(tree, variable=...)`, beside the constructor of a `DataArray`, and not as a `DataTree` in the constructor. Its `variable` is required, and it has no `transform=`, because each level has its transform in the tree. The form of the input is open for Kyle (step 3).
+**Amended:** 2026-12-15: #NNNN builds the CF CRS finder of "Later steps". A CRS that the metadata states comes before the guess from the names of longitude and latitude, and the GeoZarr attrs and a CF grid mapping must state one CRS. A grid mapping that an array names and does not have raises an error that names `decode_coords="all"`.
 
 Updates the April design in [#1179](https://github.com/developmentseed/lonboard/pull/1179). Its reasoning on why Python fetches still
 holds. Its architecture section is replaced by this document. `RasterTileLayer`
@@ -280,7 +281,8 @@ first iteration ships two:
    case) or its coordinate has `units` `degrees_east`, and y likewise with
    `lat`/`latitude`/`degrees_north`: `EPSG:4326`.
 
-No hit raises `ValueError` naming `crs=`. A CF finder is a later step.
+No hit raises `ValueError` naming `crs=`. #NNNN adds a CF finder, and makes
+the geographic heuristic a fallback (see "Later steps").
 
 **Longitude 0 to 360.** If the CRS is geographic, no `transform=` is given,
 and the x coordinate exceeds 180, the array is rolled lazily:
@@ -456,17 +458,32 @@ adds no entry there.
 
 ### Later steps
 
-These were "step 5, if time remains". None of them is built.
+These were "step 5, if time remains". Only the CF CRS finder is built, in
+#NNNN.
 
-**CF CRS finder.** One more function in the finder list: the coordinate
-named by `da.encoding["grid_mapping"]` or `da.attrs["grid_mapping"]`, else
-one called `spatial_ref`, with its attrs passed to `pyproj.CRS.from_cf`.
-pyproj does the convention work. It matters because xarray, rioxarray and
-GDAL all write a CRS that way, and its error should suggest
-`decode_coords="all"`, since without it xarray does not attach the
-`spatial_ref` variable. rioxarray itself is not consulted: it would add an
-optional import for data the CF finder handles, and it rejects `lat`/`lon`
-dims. Tests on rioxarray-written and xarray-written data.
+**CF CRS finder.** Built in #NNNN, as `cf_crs` in
+`lonboard/raster/_source/_xarray_grid.py`. The grid mapping is the coordinate
+that `da.encoding["grid_mapping"]` or `da.attrs["grid_mapping"]` names, else
+one called `spatial_ref`, and `pyproj.CRS.from_cf` reads its attrs. pyproj
+does the convention work. rioxarray writes the grid mapping as `spatial_ref`,
+with `grid_mapping` in the encoding of the array; GDAL names it for its
+projection, such as `transverse_mercator` or `crs`; xarray writes it to a
+netCDF or a Zarr file and reads it back. xarray keeps it as a coordinate of an
+array only with `decode_coords="all"`: by default it is a data variable of the
+Dataset, and `grid_mapping` is in `attrs`. So a grid mapping that an array
+names and does not have raises an error that names `decode_coords="all"`, also
+when the dims are named `lat` and `lon`. The GeoZarr attrs and a CF grid
+mapping must state one CRS, compared with no regard to the order of its axes,
+or the source raises an error that names `crs=`; the guess from the names of
+longitude and latitude comes only with no CRS in the metadata. For a tree, the
+GeoZarr attrs of the root or of a group come first, as in step 3. rioxarray
+itself is not consulted: it would add an optional import for data the CF
+finder handles, and its `rio.x_dim` raises `MissingSpatialDimensionError` for
+dims named `lat` and `lon` (rioxarray 0.25.2). Tests on data in the form that
+rioxarray and GDAL write, made with `pyproj.CRS.to_cf`, and on a Zarr store
+that xarray writes; rioxarray is not a dependency of the tests: its releases
+from 0.20 need Python 3.12 or later, and the CI of Lonboard tests 3.11, and
+its releases from 0.24 need rasterio 1.5 and affine 3.
 
 **Default renderer.** `render` becomes optional for 2-D arrays: a colormap
 from the min to the max of the coarsest level, which is cheap to load, with
