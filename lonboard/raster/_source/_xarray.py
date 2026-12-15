@@ -24,8 +24,10 @@ from lonboard.raster._source._xarray_grid import (
     default_min_zoom,
     find_crs,
     level_for,
+    multiscale_levels,
     roll_longitude,
     spatial_dims,
+    tree_crs,
     wgs84_bounds,
 )
 from lonboard.traits._raster import meters_per_unit
@@ -38,6 +40,8 @@ if TYPE_CHECKING:
     from raster_expr import Expr
     from raster_expr.client import Input
 
+    from lonboard.raster._source._xarray_grid import MultiscaleLevel
+
 
 _SOURCE_NUMBERS = itertools.count()
 """The number of each new source, which makes the name of its input."""
@@ -47,7 +51,7 @@ _FILL_VALUE_ATTRIBUTES = ("_FillValue", "missing_value")
 
 
 class XarraySource(RasterSource["xr.DataArray"]):
-    """An xarray [DataArray][xarray.DataArray], as a source of a [RasterLayer][lonboard.RasterLayer].
+    """An xarray [DataArray][xarray.DataArray] or multiscale [DataTree][xarray.DataTree], as a source of a [RasterLayer][lonboard.RasterLayer].
 
     The array has the dims `(y, x)`, or `(band, y, x)` for an array of bands, with
     the dim of the bands named `band`. Python reads the window of each tile that the
@@ -61,9 +65,15 @@ class XarraySource(RasterSource["xr.DataArray"]):
     to 360 is moved to -180 to 180. A tile is a whole number of chunks of the array,
     of at least 256 pixels, and 512 pixels for an array with no chunks.
 
+    A GeoZarr multiscale tree is a source too, with
+    [from_datatree][lonboard.raster.XarraySource.from_datatree]: the source has one
+    level for each level of the tree. The map reads the coarse levels when it is
+    zoomed out, and the fine levels when it is zoomed in.
+
     A layer of the source has a default `min_zoom`, below which the map asks for no
     tile: at that zoom one tile of the array covers a quarter of its size on the
-    screen. Give `min_zoom` to the layer to draw at a smaller zoom.
+    screen. For a tree, this is a tile of its coarsest level. Give `min_zoom` to the
+    layer to draw at a smaller zoom.
 
     For an expression, the array of the source has the data type of the DataArray:
     `int8`, `int16`, `int32`, `uint8`, `uint16`, `uint32` or `float32`, and
@@ -174,8 +184,108 @@ class XarraySource(RasterSource["xr.DataArray"]):
                 data = roll_longitude(data, x_dim)
             transform = coordinate_transform(data, y_dim, x_dim)
 
-        # One level, yet: a multiscale tree gives one array for each level.
         self._init_levels([data], [transform], crs=crs, dtype=dtype)
+
+    @classmethod
+    def from_datatree(
+        cls,
+        tree: xr.DataTree,
+        /,
+        *,
+        variable: str,
+        crs: CRS | str | int | None = None,
+        dtype: StorageType | None = None,
+    ) -> XarraySource:
+        """Make a source of a GeoZarr multiscale tree, with one level for each level of the tree.
+
+        The root of the tree has the attribute `multiscales` of the
+        [multiscales convention](https://github.com/zarr-conventions/multiscales),
+        whose `layout` names the group of each level. The group of a level holds its
+        array as the data variable `variable`, with the dims `(y, x)` or
+        `(band, y, x)`. The levels have the same dims, data type and fill values.
+
+        The grid of a level comes from the `spatial:transform` of its item of the
+        layout, or from the coordinates of its array, as for a `DataArray`. A tile is
+        a whole number of chunks of its level. Unlike for a `DataArray`, the source
+        does not move a longitude of 0 to 360 to -180 to 180.
+
+        **Example:**
+
+        Draw the elevation of a 10 m DEM of the United States, in gray:
+
+        ```py
+        import raster_expr as rx
+        import xarray as xr
+        from obstore.store import HTTPStore
+        from zarr.storage import ObjectStore
+
+        from lonboard import Map, RasterLayer
+        from lonboard.raster import XarraySource
+
+        url = "https://carbonplan-share.s3.us-west-2.amazonaws.com/zarr-layer-examples/USGS-CONUS-DEM-10m.zarr"
+        store = ObjectStore(HTTPStore.from_url(url), read_only=True)
+        tree = xr.open_datatree(store, engine="zarr", chunks=None)
+        source = XarraySource.from_datatree(tree, variable="DEM")
+        elevation = source.to_expr()
+        gray = rx.clip(elevation / 4000.0 * 255.0, 0.0, 255.0).astype("uint32")
+        layer = RasterLayer(source, render=rx.rgb(gray, gray, gray))
+        m = Map(layer)
+        ```
+
+        Args:
+            tree: A `DataTree` of a multiscale group, such as from
+                [xarray.open_datatree][] with `engine="zarr"`.
+
+        Keyword Args:
+            variable: The name of the data variable to draw, in the group of each
+                level.
+            crs: The coordinate reference system of the levels, as anything that
+                [pyproj.CRS.from_user_input][pyproj.crs.CRS.from_user_input] takes.
+                By default, the source reads it from the GeoZarr attributes
+                `proj:code`, `proj:wkt2` or `proj:projjson` of the root of the tree
+                or of the group of a level, or from the array of a level, as for a
+                `DataArray`.
+            dtype: The data type of the tiles of an expression, as for a
+                `DataArray`.
+
+        Returns:
+            The source.
+
+        Raises:
+            TypeError: If `tree` is not a `DataTree`.
+            ValueError: If the root of `tree` has no `multiscales` layout, if the
+                layout names a level that is not a group of the tree, or if the
+                group of a level has no data variable `variable`. If two levels
+                differ in their dims, data type or fill values, or have one pixel
+                size. If the `spatial:transform` of a level is not six numbers of
+                the registration `"pixel"`, or if a level has neither a
+                `spatial:transform` nor a regular grid. If the source finds no CRS,
+                or if `dtype` is not a data type of an expression or casts a float
+                to an integer.
+            ImportError: If xarray or affine is not installed.
+
+        """
+        _require_xarray()
+        import xarray as xr
+
+        if not isinstance(tree, xr.DataTree):
+            raise _not_a_data_tree_err(tree, xr)
+
+        levels = multiscale_levels(tree, variable)
+        _check_one_input(levels)
+        crs = CRS.from_user_input(crs) if crs is not None else tree_crs(tree, levels[0])
+
+        # `__init__` takes a DataArray. So this method makes the instance with
+        # `__new__`, and then sets its levels.
+        source = cls.__new__(cls)
+        source._init_levels(  # noqa: SLF001
+            [level.array for level in levels],
+            [level.transform for level in levels],
+            crs=crs,
+            dtype=dtype,
+        )
+
+        return source
 
     def _init_levels(
         self,
@@ -228,7 +338,7 @@ class XarraySource(RasterSource["xr.DataArray"]):
         self._min_zoom = default_min_zoom(coarsest, mpu, self._center[1])
 
     def to_expr(self) -> Expr:
-        """Return this DataArray as a raster-expr expression: the whole array of a tile.
+        """Return the array of this source as a raster-expr expression: the whole array of a tile.
 
         For an array of `(band, y, x)`, the expression has each band. To get one
         band, index or unpack the source: `source[0]` is the first band, and
@@ -359,8 +469,39 @@ def _not_a_data_array_err(data: object, xr: Any) -> TypeError:
     message = f"XarraySource takes an xarray DataArray, and not {type(data).__name__!r}"
     if isinstance(data, xr.Dataset):
         message += ". Select one variable of the Dataset first, such as ds['name']"
+    elif isinstance(data, xr.DataTree):
+        message += ". Make the source of a multiscale tree with XarraySource.from_datatree(tree, variable='name')"
 
     return TypeError(message)
+
+
+def _not_a_data_tree_err(tree: object, xr: Any) -> TypeError:
+    """Return the error of a value that is not a `DataTree`."""
+    message = f"XarraySource.from_datatree takes an xarray DataTree, and not {type(tree).__name__!r}"
+    if isinstance(tree, xr.DataArray):
+        message += ". Make the source of a DataArray with XarraySource(data)"
+
+    return TypeError(message)
+
+
+def _check_one_input(levels: list[MultiscaleLevel]) -> None:
+    """Raise a `ValueError` if two levels of a tree differ in their data type or fill values.
+
+    An expression reads each level of a tree as one input, which has one data type and
+    one nodata value.
+    """
+    first, *others = levels
+    for level in others:
+        if level.array.dtype != first.array.dtype:
+            raise ValueError(
+                f"The level {level.asset!r} of the tree has the data type {level.array.dtype}, and the level {first.asset!r} has {first.array.dtype}. Each level of a multiscale tree has one data type.",
+            )
+
+        fill_values = _fill_values(level.array.attrs)
+        if fill_values != _fill_values(first.array.attrs):
+            raise ValueError(
+                f"The level {level.asset!r} of the tree has the fill values {fill_values}, and the level {first.asset!r} has {_fill_values(first.array.attrs)}. Each level of a multiscale tree has the same fill values.",
+            )
 
 
 def _cast_type(dtype: np.dtype, cast: Any) -> StorageType:

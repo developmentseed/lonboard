@@ -1,14 +1,16 @@
 """The grid of an xarray `DataArray`: its dims, transform, CRS, tiles and loading.
 
 `XarraySource` builds its tileset with these functions. Each one takes one
-array, so the levels of a multiscale tree can use them too.
+array, and the levels of a multiscale tree use them too. `multiscale_levels`
+reads the levels of a tree.
 """
 
 from __future__ import annotations
 
 import asyncio
 import math
-from typing import TYPE_CHECKING
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 from pyproj import CRS
@@ -18,7 +20,7 @@ from lonboard._geoarrow.ops import Bbox
 from lonboard.raster._models import AffineLevel
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Hashable
+    from collections.abc import Callable, Hashable, Mapping
 
     import xarray as xr
     from affine import Affine
@@ -125,9 +127,9 @@ def coordinate_transform(
     return Affine(step_x, 0.0, x0, 0.0, step_y, y0)
 
 
-def geozarr_crs(da: xr.DataArray) -> CRS | None:
+def geozarr_crs(node: xr.DataArray | xr.DataTree) -> CRS | None:
     """Return the CRS from GeoZarr `proj:code`, `proj:wkt2` or `proj:projjson` attrs."""
-    attrs = da.attrs
+    attrs = node.attrs
     if "proj:code" in attrs:
         return CRS.from_user_input(attrs["proj:code"])
     if "proj:wkt2" in attrs:
@@ -296,6 +298,166 @@ def default_min_zoom(level: AffineLevel, mpu: float, center_lat: float) -> int:
     )
     zoom = math.log2(screen_meters_per_pixel * _MIN_TILE_SCREEN_FRACTION / pixel_meters)
     return max(0, math.ceil(zoom))
+
+
+@dataclass(frozen=True)
+class MultiscaleLevel:
+    """One level of a multiscale tree: the array of its group, and where it is."""
+
+    asset: str
+    """The path of the group of the level, from the root of the tree."""
+
+    array: xr.DataArray
+    """The data variable of the group that the source draws."""
+
+    transform: Affine
+    """The affine transform from the edges of the pixels of `array` to the CRS."""
+
+
+def multiscale_levels(tree: xr.DataTree, variable: str) -> list[MultiscaleLevel]:
+    """Return each level of a GeoZarr multiscale tree, in the order of its layout.
+
+    The `multiscales` layout of the root names the group of each level, and the
+    array of a level is the data variable `variable` of its group. The transform of
+    a level is the `spatial:transform` of its item of the layout, or comes from the
+    coordinates of the array. Each level has the dims of the others.
+    """
+    levels = []
+    for item in _layout_items(tree):
+        asset = _asset_of(item)
+        array = _level_array(tree, asset, variable)
+        level = MultiscaleLevel(
+            asset=asset,
+            array=array,
+            transform=_level_transform(tree, item, asset, array),
+        )
+        levels.append(level)
+
+    first, *others = levels
+    for level in others:
+        same_bands = level.array.sizes.get(BAND_DIM) == first.array.sizes.get(BAND_DIM)
+        if level.array.dims != first.array.dims or not same_bands:
+            raise ValueError(
+                f"The level {level.asset!r} of the tree has {_dims_and_bands(level.array)}, and the level {first.asset!r} has {_dims_and_bands(first.array)}. Each level of a multiscale tree has the dims and the bands of the others.",
+            )
+
+    return levels
+
+
+def tree_crs(tree: xr.DataTree, level: MultiscaleLevel) -> CRS:
+    """Return the CRS of a multiscale tree, from its GeoZarr attrs or from a level.
+
+    The `proj:*` attrs of the root are the CRS of each level, and the group of a
+    level can give them too. Else `find_crs` reads the array of `level`.
+    """
+    for node in (tree, tree[level.asset]):
+        crs = geozarr_crs(node)
+        if crs is not None:
+            return crs
+
+    return find_crs(level.array)
+
+
+def _layout_items(tree: xr.DataTree) -> list[Mapping[str, Any]]:
+    """Return the items of the `multiscales` layout of the root of `tree`, one for each level."""
+    multiscales = tree.attrs.get("multiscales")
+    items = multiscales.get("layout") if isinstance(multiscales, dict) else None
+    if (
+        not isinstance(items, list)
+        or not items
+        or not all(isinstance(item, dict) for item in items)
+    ):
+        raise ValueError(
+            "XarraySource.from_datatree takes a multiscale tree: the attributes of its root have 'multiscales', with a 'layout' of one item for each level, as in https://github.com/zarr-conventions/multiscales.",
+        )
+
+    return items
+
+
+def _asset_of(item: Mapping[str, Any]) -> str:
+    """Return the `asset` of an item of the layout: the path of a group, from the root."""
+    asset = item.get("asset")
+    if not isinstance(asset, str) or not asset or asset.startswith("/"):
+        raise ValueError(
+            f"An item of the multiscales layout has the asset {asset!r}, and an asset is the path of a group from the root of the tree, such as '0'.",
+        )
+
+    return asset
+
+
+def _level_array(tree: xr.DataTree, asset: str, variable: str) -> xr.DataArray:
+    """Return the data variable `variable` of the group that `asset` names."""
+    import xarray as xr
+
+    try:
+        node = tree[asset]
+    except KeyError:
+        raise ValueError(
+            f"The multiscales layout names the level {asset!r}, which the tree does not have.",
+        ) from None
+
+    # An array in the place of a group is a value of the layout, so its error is a
+    # `ValueError`, as each other error of the layout is.
+    if not isinstance(node, xr.DataTree):
+        raise ValueError(  # noqa: TRY004
+            f"The level {asset!r} of the multiscales layout is an array, and each level of a tree is a group that holds its array as a data variable.",
+        )
+
+    if variable not in node.data_vars:
+        names = ", ".join(map(repr, node.data_vars))
+        raise ValueError(
+            f"The level {asset!r} of the tree has no data variable {variable!r}. Its data variables are {names}.",
+        )
+
+    return node.data_vars[variable]
+
+
+def _level_transform(
+    tree: xr.DataTree,
+    item: Mapping[str, Any],
+    asset: str,
+    array: xr.DataArray,
+) -> Affine:
+    """Return the transform of a level: its `spatial:transform`, else from its coordinates."""
+    from affine import Affine
+
+    values = item.get("spatial:transform")
+    if values is not None:
+        # The spatial convention gives the six coefficients of an `Affine`, from the
+        # edges of the pixels for its default registration, "pixel".
+        if not (
+            isinstance(values, list)
+            and len(values) == 6
+            and all(isinstance(value, (int, float)) for value in values)
+        ):
+            raise ValueError(
+                f"The level {asset!r} of the tree has the spatial:transform {values!r}, and a spatial:transform is six numbers [a, b, c, d, e, f].",
+            )
+
+        registration = tree.attrs.get("spatial:registration", "pixel")
+        if registration != "pixel":
+            raise ValueError(
+                f"The tree has the spatial:registration {registration!r}, and XarraySource reads the spatial:transform of the registration 'pixel'.",
+            )
+
+        return Affine(*values)
+
+    y_dim, x_dim = spatial_dims(array)
+    try:
+        return coordinate_transform(array, y_dim, x_dim)
+    except ValueError as error:
+        raise ValueError(
+            f"The level {asset!r} of the tree has no spatial:transform in the multiscales layout, and its coordinates give no grid. Give its item of the layout a spatial:transform.",
+        ) from error
+
+
+def _dims_and_bands(array: xr.DataArray) -> str:
+    """Return the dims of `array` and its count of bands, as an error names them."""
+    text = f"the dims {array.dims}"
+    if BAND_DIM in array.sizes:
+        text += f" with {array.sizes[BAND_DIM]} bands"
+
+    return text
 
 
 class WindowLoader:
