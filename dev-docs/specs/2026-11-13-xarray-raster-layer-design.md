@@ -486,8 +486,9 @@ an error and the page draws no tile.
 ### Step 4: example notebook and docs page
 
 #1360 implements this step. Its `examples/raster-xarray.ipynb` drew the DEM
-with a callback through `from_xarray`, and now draws it through
-`XarraySource.from_datatree`.
+with a callback through `from_xarray`. It now draws `source["DEM"]` of
+`XarraySource.from_datatree(tree)`, and it shows the map in a sidecar, as the
+rule of `AGENTS.md` asks for a notebook that a reviewer runs in JupyterLab.
 
 The demo dataset is carbonplan's USGS CONUS 10 m DEM pyramid, the default
 dataset of carbonplan/zarr-layer (MIT):
@@ -503,13 +504,14 @@ coordinates, a CF `spatial_ref` coordinate, and its own chunking (chunks of
 362 by 362 in shards of 1448 by 1448 at level 0, which is 262913 by 636928
 pixels; the coarsest level is one chunk). It exercises every rule in steps 2
 and 3 without a CF finder: `proj:code` at the root, transform from
-coordinates, tiles from chunks, and a variable by its name because each group has
-four.
+coordinates, tiles from chunks, and a variable by its name, because each group
+has four.
 
 The notebook draws `DEM` with a color of raster-expr:
-`rx.colormap(Normalize(vmin=0.0, vmax=4000.0)(band), table=table)`, with
+`rx.colormap(Normalize(vmin=0.0, vmax=4000.0)(source["DEM"]), table=table)`, with
 `Normalize` from `raster_expr.color`, and a table of the land part of the
-colormap `terrain` of matplotlib. This needs `raster-expr>=0.1.0a4`,
+colormap `terrain` of matplotlib. A tile reads the chunks of `DEM`, and no chunk
+of the other three variables. This needs `raster-expr>=0.1.0a4`,
 published on 2026-12-14, and #1360 raises the `raster` extra and the `dev`
 group to it. The DEM is NaN outside the United States. In the strict form of
 step 2, such a pixel is not valid, and the map draws no color there.
