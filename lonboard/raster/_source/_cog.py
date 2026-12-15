@@ -15,6 +15,7 @@ from lonboard.raster._source._base import (
     TileArrays,
     TileMask,
     _require_raster_expr,
+    _storage_type_of,
 )
 
 if TYPE_CHECKING:
@@ -251,14 +252,10 @@ def _storage_type(dtype: np.dtype | None) -> StorageType:
         ValueError: If a source does not read the data type.
 
     """
-    # The browser has no 64-bit float, so a source converts each tile to `float32`.
-    if dtype == np.float64:
-        return "float32"
+    storage_type = None if dtype is None else _storage_type_of(dtype)
+    if storage_type is None:
+        raise ValueError(
+            f"The GeoTIFF has the data type {dtype}, and a source reads only {', '.join(get_args(StorageType))}, and float64 as float32",
+        )
 
-    for storage_type in get_args(StorageType):
-        if dtype == storage_type:
-            return storage_type
-
-    raise ValueError(
-        f"The GeoTIFF has the data type {dtype}, and a source reads only {', '.join(get_args(StorageType))}, and float64 as float32",
-    )
+    return storage_type

@@ -191,6 +191,8 @@ export class RasterModel extends BaseLayerModel {
       this.reportedErrors.clear();
       const render = this.currentRender();
       if (render === null) {
+        // A layer of an expression that now draws a callback frees its runner.
+        this.dropTileRunner();
         this.reloads += 1;
         return;
       }
@@ -401,9 +403,12 @@ export class RasterModel extends BaseLayerModel {
    * newer value that comes meanwhile draws in its place.
    */
   private async drawRender(render: RenderValue): Promise<void> {
-    // With no runner yet, the first tile makes one of the newest shader.
+    // With no runner, the tiles of the layer are images of a callback, or the
+    // layer has no tile yet. The tiles load again, and the first tile makes a
+    // runner of the newest shader.
     const loading = this.loadingTileRunner;
     if (loading === null) {
+      this.reloadTiles();
       return;
     }
 

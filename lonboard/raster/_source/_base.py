@@ -2,12 +2,21 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, Generic, Literal, SupportsIndex, TypeVar
+from typing import (
+    TYPE_CHECKING,
+    Any,
+    Generic,
+    Literal,
+    SupportsIndex,
+    TypeVar,
+    get_args,
+)
+
+import numpy as np
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
 
-    import numpy as np
     from numpy.typing import NDArray
     from raster_expr import Expr
     from raster_expr.client import Input, Program
@@ -20,7 +29,10 @@ T = TypeVar("T")
 """The type of a tile that a source fetches."""
 
 StorageType = Literal["int8", "int16", "int32", "uint8", "uint16", "uint32", "float32"]
-"""The data type of an array that the page can run an expression on."""
+"""A storage type of raster-expr: a data type that the array of an input of an expression has.
+
+A callback as `render` is Python code, and it can read a tile of any data type.
+"""
 
 
 @dataclass(frozen=True)
@@ -76,8 +88,9 @@ class RasterSource(ABC, Generic[T]):
     """The data of a raster layer: its tile grid, its tiles, and their array.
 
     There is a subclass for each kind of data, such as
-    [COGSource][lonboard.raster.COGSource]. Give a source and an expression
-    of its bands to [RasterLayer][lonboard.RasterLayer].
+    [COGSource][lonboard.raster.COGSource] and
+    [XarraySource][lonboard.raster.XarraySource]. Give a source and an expression of
+    its bands, or a callback, to [RasterLayer][lonboard.RasterLayer].
 
     Index or unpack a source to get the parts of its array, such as the bands of a
     GeoTIFF: `red, green, blue, nir = source`, or `source[3]`. `source.to_expr()` is
@@ -95,6 +108,14 @@ class RasterSource(ABC, Generic[T]):
 
     _center: tuple[float, float]
     """The center of the data, in WGS84 degrees."""
+
+    _min_zoom: int = 0
+    """The default `min_zoom` of a layer of the source, for a caller that gives none.
+
+    Below this zoom the layer asks for no tile. 0, the default of the layer, asks for
+    tiles at each zoom. A source whose coarsest level has many small tiles gives a
+    larger zoom, because a map zoomed out would ask for each tile of that level.
+    """
 
     @abstractmethod
     def to_expr(self) -> Expr:
@@ -152,6 +173,19 @@ class RasterSource(ABC, Generic[T]):
     @abstractmethod
     def _tile_arrays(self, tile: T) -> TileArrays:
         """Return the arrays of a tile, in the order of the bytes of the input."""
+
+
+def _storage_type_of(dtype: np.dtype) -> StorageType | None:
+    """Return the storage type that a source gives for a data type, or `None` if none."""
+    # The browser has no 64-bit float, so a source converts each tile to `float32`.
+    if dtype == np.float64:
+        return "float32"
+
+    for storage_type in get_args(StorageType):
+        if dtype == storage_type:
+            return storage_type
+
+    return None
 
 
 def _require_raster_expr() -> None:

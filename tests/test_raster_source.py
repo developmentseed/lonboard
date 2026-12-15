@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import sys
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, TypeVar
 
 import numpy as np
 import pytest
@@ -21,6 +21,9 @@ if TYPE_CHECKING:
     from pathlib import Path
 
     from async_geotiff import Tile
+
+T = TypeVar("T")
+"""The type of a tile of a layer."""
 
 
 def open_geotiff(path: Path) -> GeoTIFF:
@@ -48,8 +51,8 @@ def input_of(source: COGSource) -> Input:
 
 
 def reply_of_first_tile(
-    layer: RasterLayer,
-) -> tuple[dict[str, Any], list[memoryview], Tile]:
+    layer: RasterLayer[T],
+) -> tuple[dict[str, Any], list[memoryview], T]:
     """Ask the layer for the first tile of its finest level, as the browser does.
 
     Return the reply, its buffers, and the tile that the source fetched.
@@ -60,7 +63,7 @@ def reply_of_first_tile(
     fetched = []
     fetch_tile = layer._fetch_tile
 
-    async def fetch_and_keep(x: int, y: int, z: int) -> Tile:
+    async def fetch_and_keep(x: int, y: int, z: int) -> T:
         tile = await fetch_tile(x=x, y=y, z=z)
         fetched.append(tile)
         return tile
@@ -292,6 +295,30 @@ def test_from_geotiff_takes_a_callback(tmp_path):
     assert layer._shader is None
 
 
+def render_tile_as_its_size(tile: Tile) -> EncodedImage:
+    """Return an image whose bytes are the size of the tile, as text."""
+    size = f"{tile.array.width}x{tile.array.height}".encode()
+    return EncodedImage(data=size, media_type="image/png")
+
+
+def test_a_source_with_a_callback_replies_with_the_image_of_the_callback(tmp_path):
+    path = write_geotiff(tmp_path / "pixel.tif", gradient(3, 128, np.uint8))
+    layer = RasterLayer(open_source(path), render=render_tile_as_its_size)
+
+    response, buffers, _ = reply_of_first_tile(layer)
+    assert (response, buffers) == (
+        {"type": "encoded-image", "media_type": "image/png"},
+        [b"64x64"],
+    )
+
+
+def test_a_source_with_a_callback_has_no_shader(tmp_path):
+    path = write_geotiff(tmp_path / "pixel.tif", gradient(3, 128, np.uint8))
+    layer = RasterLayer(open_source(path), render=render_tile_as_its_size)
+
+    assert layer._shader is None
+
+
 def test_an_expression_with_no_raster_expr_says_how_to_install_it(
     tmp_path,
     monkeypatch,
@@ -305,6 +332,16 @@ def test_an_expression_with_no_raster_expr_says_how_to_install_it(
         source.to_expr()
     with pytest.raises(ImportError, match=r"pip install 'lonboard\[raster\]'"):
         RasterLayer(source, render=color)
+
+
+def test_a_source_with_a_callback_needs_no_raster_expr(tmp_path, monkeypatch):
+    path = write_geotiff(tmp_path / "pixel.tif", gradient(3, 128, np.uint8))
+    source = open_source(path)
+    monkeypatch.setitem(sys.modules, "raster_expr", None)
+
+    layer = RasterLayer(source, render=render_tile_as_its_size)
+    response, _, _ = reply_of_first_tile(layer)
+    assert response["type"] == "encoded-image"
 
 
 def test_arrays_reply_of_a_pixel_interleaved_file_has_no_copy(tmp_path):

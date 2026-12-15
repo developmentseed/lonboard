@@ -850,3 +850,47 @@ def test_a_new_callback_draws_its_images_in_the_tiles_of_web_mercator(page_sessi
     assert color_matches(south_east, NEW_COLOR)
     assert not color_matches(pixel_at(page_session, canvas, -50, -50), NEW_COLOR)
     assert count_pixels(loading, OLD_COLOR) == 0
+
+
+def render_of_kind(source: COGSource, kind: str, color: tuple[int, int, int]) -> Any:
+    """Return a value of `render` of `kind` that draws each pixel of `source` in `color`."""
+    match kind:
+        # A color of raster-expr, which the GPU draws.
+        case "color":
+            return solid(source, color)
+        # A callback, which renders an image of each tile in Python.
+        case "callback":
+
+            def render(tile: Tile) -> EncodedImage:
+                size = (tile.array.width, tile.array.height)
+                return EncodedImage(data=solid_png(color, size), media_type="image/png")
+
+            return render
+        # A kind that this test file does not have.
+        case _:
+            raise ValueError(kind)
+
+
+@pytest.mark.usefixtures("solara_test")
+def test_a_new_value_of_the_other_kind_draws_on_the_map(page_session, tmp_path):
+    """A color after a callback draws, and so does a callback after a color.
+
+    The two changes are in one test, because each one needs only the page of the
+    other.
+    """
+    source = gradient_source(tmp_path)
+    layer = RasterLayer(source, render=render_of_kind(source, "callback", OLD_COLOR))
+    _, canvas = show(page_session, layer)
+    assert color_matches(wait_for_center(page_session, canvas, OLD_COLOR), OLD_COLOR)
+
+    # A color after a callback: the page makes its runner, and reads the tiles again.
+    layer.render = render_of_kind(source, "color", NEW_COLOR)
+
+    assert color_matches(wait_for_center(page_session, canvas, NEW_COLOR), NEW_COLOR)
+    assert count_pixels(canvas_image(page_session, canvas), OLD_COLOR) == 0
+
+    # A callback after a color: the page frees its runner.
+    layer.render = render_of_kind(source, "callback", OLD_COLOR)
+
+    assert color_matches(wait_for_center(page_session, canvas, OLD_COLOR), OLD_COLOR)
+    assert count_pixels(canvas_image(page_session, canvas), NEW_COLOR) == 0
