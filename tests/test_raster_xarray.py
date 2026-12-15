@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 
 import numpy as np
 import pytest
@@ -55,6 +55,38 @@ def _da(  # noqa: PLR0913
     if lon_attrs:
         da[dims[1]].attrs.update(lon_attrs)
     return da
+
+
+def _with_grid_mapping(
+    da: xr.DataArray,
+    crs: str,
+    *,
+    name: str = "spatial_ref",
+) -> xr.DataArray:
+    """Return `da` with the CF grid mapping of `crs` as the coordinate `name`.
+
+    The attrs are those that rioxarray writes: the attrs of `pyproj.CRS.to_cf`, and
+    the WKT as `spatial_ref`.
+    """
+    grid_mapping = CRS.from_user_input(crs)
+    attrs = {**grid_mapping.to_cf(), "spatial_ref": grid_mapping.to_wkt()}
+    return da.assign_coords({name: xr.DataArray(0, attrs=attrs)})
+
+
+def _zarr_with_grid_mapping(
+    *,
+    decode_coords: bool | Literal["coordinates", "all"],
+) -> xr.DataArray:
+    """Return an array with a CF grid mapping, from a Zarr store that xarray writes.
+
+    xarray reads the store with `decode_coords`.
+    """
+    zarr = pytest.importorskip("zarr")
+    store = zarr.storage.MemoryStore()
+    da = _with_grid_mapping(_da([1.0, 0.0], [0.0, 1.0], dims=("y", "x")), "EPSG:32612")
+    da.encoding["grid_mapping"] = "spatial_ref"
+    da.to_dataset(name="v").to_zarr(store)
+    return xr.open_zarr(store, chunks=None, decode_coords=decode_coords)["v"]
 
 
 def test_spatial_dims_are_last_two():
@@ -169,6 +201,69 @@ def test_find_crs_geographic_units():
 def test_find_crs_no_hit():
     with pytest.raises(ValueError, match="crs="):
         find_crs(_da([1.0, 0.0], [0.0, 1.0], dims=("y", "x")))
+
+
+def test_find_crs_cf_grid_mapping_that_the_encoding_names():
+    # As rioxarray writes a CRS, and as xarray reads one with decode_coords="all".
+    da = _with_grid_mapping(_da([1.0, 0.0], [0.0, 1.0], dims=("y", "x")), "EPSG:32612")
+    da.encoding["grid_mapping"] = "spatial_ref"
+    assert find_crs(da).to_epsg() == 32612
+
+
+def test_find_crs_cf_grid_mapping_that_the_attrs_name():
+    # As GDAL names the grid mapping of a projection in a netCDF file.
+    da = _with_grid_mapping(
+        _da([1.0, 0.0], [0.0, 1.0], dims=("y", "x")),
+        "EPSG:32612",
+        name="transverse_mercator",
+    )
+    da.attrs["grid_mapping"] = "transverse_mercator"
+    assert find_crs(da).to_epsg() == 32612
+
+
+def test_find_crs_cf_spatial_ref_that_no_grid_mapping_names():
+    # As each level of the multiscale DEM of the example has it.
+    da = _with_grid_mapping(_da([1.0, 0.0], [0.0, 1.0], dims=("y", "x")), "EPSG:32612")
+    assert find_crs(da).to_epsg() == 32612
+
+
+def test_find_crs_cf_before_the_names_of_longitude_and_latitude():
+    da = _with_grid_mapping(_da([1.0, 0.0], [0.0, 1.0]), "EPSG:4269")
+    assert find_crs(da).to_epsg() == 4269
+
+
+def test_find_crs_geozarr_and_cf_that_state_one_crs():
+    da = _da([1.0, 0.0], [0.0, 1.0], dims=("y", "x"), attrs={"proj:code": "EPSG:4326"})
+    assert find_crs(_with_grid_mapping(da, "OGC:CRS84")).to_epsg() == 4326
+
+
+def test_find_crs_geozarr_and_cf_that_state_two_crss_names_crs():
+    da = _da([1.0, 0.0], [0.0, 1.0], dims=("y", "x"), attrs={"proj:code": "EPSG:32612"})
+    with pytest.raises(ValueError, match=r"two CRSs.*crs="):
+        find_crs(_with_grid_mapping(da, "EPSG:32613"))
+
+
+def test_find_crs_grid_mapping_that_is_not_a_coordinate_names_decode_coords():
+    da = _da([1.0, 0.0], [0.0, 1.0], dims=("y", "x"), attrs={"grid_mapping": "crs"})
+    with pytest.raises(ValueError, match="decode_coords='all'"):
+        find_crs(da)
+
+
+def test_find_crs_grid_mapping_with_no_crs_names_crs():
+    # As each level of the DEM has a coordinate `crs` with no attrs.
+    da = _da([1.0, 0.0], [0.0, 1.0], dims=("y", "x"), attrs={"grid_mapping": "crs"})
+    with pytest.raises(ValueError, match=r"gives no CRS.*crs="):
+        find_crs(da.assign_coords(crs=0))
+
+
+def test_find_crs_of_a_zarr_store_that_xarray_reads_with_decode_coords_all():
+    assert find_crs(_zarr_with_grid_mapping(decode_coords="all")).to_epsg() == 32612
+
+
+def test_find_crs_of_a_zarr_store_that_xarray_reads_by_default_names_decode_coords():
+    # xarray keeps the grid mapping as a data variable, outside the DataArray.
+    with pytest.raises(ValueError, match="decode_coords='all'"):
+        find_crs(_zarr_with_grid_mapping(decode_coords=True))
 
 
 def test_roll_longitude():

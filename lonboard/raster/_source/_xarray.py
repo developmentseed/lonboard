@@ -60,10 +60,14 @@ class XarraySource(RasterSource["xr.DataArray"]):
 
     The grid of the array comes from the 1-D coordinates of its spatial dims, which
     are the centers of the pixels, or from `transform`. Its CRS comes from `crs`, or
-    from the GeoZarr attributes `proj:code`, `proj:wkt2` or `proj:projjson`, or is
-    `EPSG:4326` for spatial dims named like longitude and latitude. A longitude of 0
-    to 360 is moved to -180 to 180. A tile is a whole number of chunks of the array,
-    of at least 256 pixels, and 512 pixels for an array with no chunks.
+    from the metadata of the array: the GeoZarr attributes `proj:code`, `proj:wkt2`
+    or `proj:projjson`, or a CF grid mapping, such as the coordinate `spatial_ref`
+    that rioxarray writes. xarray keeps the grid mapping of a netCDF or Zarr file as
+    a coordinate of the array only with `decode_coords="all"`. With no CRS in the
+    metadata, the CRS is `EPSG:4326` for spatial dims named like longitude and
+    latitude. A longitude of 0 to 360 is moved to -180 to 180. A tile is a whole
+    number of chunks of the array, of at least 256 pixels, and 512 pixels for an
+    array with no chunks.
 
     A GeoZarr multiscale tree is a source too, with
     [from_datatree][lonboard.raster.XarraySource.from_datatree]: the source has one
@@ -165,7 +169,9 @@ class XarraySource(RasterSource["xr.DataArray"]):
             TypeError: If `data` is not a `DataArray`.
             ValueError: If the dims of `data` are not `(y, x)` or `(band, y, x)`,
                 if the source finds no CRS or no regular grid, or if `dtype` is not
-                a data type of an expression or casts a float to an integer.
+                a data type of an expression or casts a float to an integer. Also
+                if the metadata of `data` states two CRSs, or names a grid mapping
+                that is not a coordinate of `data` or that gives no CRS.
             ImportError: If xarray or affine is not installed.
 
         """
@@ -260,8 +266,9 @@ class XarraySource(RasterSource["xr.DataArray"]):
                 size. If the `spatial:transform` of a level is not six numbers of
                 the registration `"pixel"`, or if a level has neither a
                 `spatial:transform` nor a regular grid. If the source finds no CRS,
-                or if `dtype` is not a data type of an expression or casts a float
-                to an integer.
+                or if the metadata of a level states two CRSs or names a grid
+                mapping that it does not have, or if `dtype` is not a data type of
+                an expression or casts a float to an integer.
             ImportError: If xarray or affine is not installed.
 
         """

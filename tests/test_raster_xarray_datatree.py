@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 import pytest
 from affine import Affine
+from pyproj import CRS
 
 if TYPE_CHECKING:
     import xarray as xr
@@ -210,6 +211,23 @@ def test_crs_replaces_the_crs_of_the_attributes_of_a_tree():
     source = XarraySource.from_datatree(global_tree(), variable="v", crs="EPSG:4269")
 
     assert source._tileset.crs.to_epsg() == 4269
+
+
+def test_a_tree_with_no_geozarr_attributes_takes_the_grid_mapping_of_a_level():
+    grid_mapping = CRS.from_epsg(32612)
+    attrs = {**grid_mapping.to_cf(), "spatial_ref": grid_mapping.to_wkt()}
+    levels = {
+        name: level.rename(lat="y", lon="x").assign_coords(
+            spatial_ref=xr.DataArray(0, attrs=attrs),
+        )
+        for name, level in levels_of(global_da()).items()
+    }
+    tree = multiscale_tree(levels)
+    tree.attrs = {"multiscales": tree.attrs["multiscales"]}
+
+    assert (
+        XarraySource.from_datatree(tree, variable="v")._tileset.crs.to_epsg() == 32612
+    )
 
 
 def test_a_tree_with_no_crs_names_crs():

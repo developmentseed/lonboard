@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING, Any
 
 import numpy as np
 from pyproj import CRS
+from pyproj.exceptions import CRSError
 from pyproj.transformer import Transformer
 
 from lonboard._geoarrow.ops import Bbox
@@ -139,6 +140,31 @@ def geozarr_crs(node: xr.DataArray | xr.DataTree) -> CRS | None:
     return None
 
 
+def cf_crs(da: xr.DataArray) -> CRS | None:
+    """Return the CRS of the CF grid mapping of `da`, or `None` if it has none.
+
+    The grid mapping is the coordinate that `grid_mapping` names, in the encoding
+    or the attrs of `da`. With no `grid_mapping`, it is a coordinate named
+    `spatial_ref`, which rioxarray writes. `pyproj.CRS.from_cf` reads its attrs.
+    """
+    name = da.encoding.get("grid_mapping", da.attrs.get("grid_mapping"))
+    if name is None:
+        if "spatial_ref" not in da.coords:
+            return None
+        name = "spatial_ref"
+    elif name not in da.coords:
+        raise ValueError(
+            f"The DataArray names the grid mapping {name!r}, which is not one of its coordinates. Open the data with decode_coords='all', which makes the grid mapping a coordinate, or pass crs=.",
+        )
+
+    try:
+        return CRS.from_cf(dict(da.coords[name].attrs))
+    except CRSError as error:
+        raise ValueError(
+            f"The grid mapping {name!r} of the DataArray gives no CRS: {error}. Pass crs=.",
+        ) from error
+
+
 _LON_NAMES = {"lon", "longitude"}
 _LAT_NAMES = {"lat", "latitude"}
 
@@ -165,22 +191,42 @@ def geographic_crs(da: xr.DataArray) -> CRS | None:
 
 CRS_FINDERS: list[Callable[[xr.DataArray], CRS | None]] = [
     geozarr_crs,
-    geographic_crs,
+    cf_crs,
 ]
-"""Ways to find a DataArray's CRS, tried in order. Each metadata model is one function."""
+"""Ways to find the CRS that the metadata of a DataArray states. Each metadata model is one function."""
 
 
 def find_crs(da: xr.DataArray) -> CRS:
-    """Return the CRS of `da` from the first finder in `CRS_FINDERS` that knows it."""
+    """Return the CRS that the metadata of `da` states, else one from the names of its dims.
+
+    Each finder in `CRS_FINDERS` reads one model of metadata, and two finders that
+    state a CRS must state the same CRS. With no CRS in the metadata, spatial dims
+    named like longitude and latitude give `EPSG:4326`.
+    """
+    stated = []
     for finder in CRS_FINDERS:
         crs = finder(da)
         if crs is not None:
-            return crs
+            stated.append(crs)
 
-    raise ValueError(
-        "Could not find a CRS: no GeoZarr proj:* attrs and the spatial dims are not "
-        "named like longitude/latitude. Pass crs= (for example crs='EPSG:4326').",
-    )
+    for other in stated[1:]:
+        if not other.equals(stated[0], ignore_axis_order=True):
+            raise ValueError(
+                f"The metadata of the DataArray states two CRSs, {stated[0].name!r} and {other.name!r}. Pass crs= to choose one.",
+            )
+
+    if stated:
+        return stated[0]
+
+    geographic = geographic_crs(da)
+    if geographic is None:
+        raise ValueError(
+            "Could not find a CRS: no GeoZarr proj:* attrs, no CF grid mapping, and "
+            "the spatial dims are not named like longitude/latitude. Pass crs= (for "
+            "example crs='EPSG:4326').",
+        )
+
+    return geographic
 
 
 def roll_longitude(da: xr.DataArray, x_dim: Hashable) -> xr.DataArray:
