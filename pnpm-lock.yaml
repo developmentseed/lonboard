@@ -76,9 +76,6 @@ importers:
       '@developmentseed/deck.gl-raster':
         specifier: ^0.10.0
         version: 0.10.0(a1014d75d5bf9b53d445ab2cb7b77bb9)
-      '@developmentseed/morecantile':
-        specifier: ^0.10.0
-        version: 0.10.0
       '@developmentseed/raster-expr-webgpu-runtime':
         specifier: ^0.1.0-alpha.3
         version: 0.1.0-alpha.3

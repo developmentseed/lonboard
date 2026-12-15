@@ -1,10 +1,18 @@
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, field
+from itertools import pairwise
 from typing import TYPE_CHECKING, Any, Literal
+
+from pyproj import CRS
 
 if TYPE_CHECKING:
     import sys
+    from collections.abc import Sequence
+
+    from affine import Affine
+    from morecantile import TileMatrixSet
 
     if sys.version_info >= (3, 12):
         from collections.abc import Buffer
@@ -47,3 +55,133 @@ class EncodedImage:
     def _repr_mimebundle_(self, **kwargs: Any) -> dict[str, bytes]:  # noqa: ARG002
         data = self.data if isinstance(self.data, bytes) else bytes(self.data)
         return {self.media_type: data}
+
+
+@dataclass(frozen=True)
+class AffineLevel:
+    """One resolution level of a raster grid, from pixel edges to CRS coordinates."""
+
+    transform: Affine
+    """Affine transform from pixel `(col, row)` at the array's top-left edge to CRS `(x, y)`."""
+
+    width: int
+    """Array width in pixels."""
+
+    height: int
+    """Array height in pixels."""
+
+    tile_width: int
+    """Tile width in pixels."""
+
+    tile_height: int
+    """Tile height in pixels."""
+
+    def __post_init__(self) -> None:
+        for name in ("width", "height", "tile_width", "tile_height"):
+            value = getattr(self, name)
+            if not isinstance(value, int) or value <= 0:
+                raise ValueError(f"{name} must be a positive int, got {value!r}")
+
+
+def _pixel_size(level: AffineLevel) -> float:
+    """Return the size of a pixel of `level`, in the units of its CRS.
+
+    This is the geometric mean of the two edges of a pixel, as deck.gl-raster
+    measures a level, so it also orders levels whose pixels are not square.
+    """
+    return math.sqrt(abs(level.transform.a * level.transform.e))
+
+
+def _northing_is_first(tms: TileMatrixSet, crs: CRS) -> bool:
+    """Return whether `pointOfOrigin` of `tms` has its northing or its latitude first.
+
+    This is the rule of morecantile: the `orderedAxes` of the tile matrix set
+    where it has them, and the first axis of its CRS otherwise.
+    """
+    first_axis = tms.orderedAxes[0] if tms.orderedAxes else crs.axis_info[0].abbrev
+    return first_axis.upper() in {"Y", "LAT", "N"}
+
+
+@dataclass(frozen=True)
+class AffineTileset:
+    """A tile grid in a source CRS, whose levels are given as affine transforms.
+
+    Mirrors deck.gl-raster's `AffineTileset`, with the CRS in place of its
+    projection functions.
+    """
+
+    levels: Sequence[AffineLevel]
+    """The resolution levels, coarsest first.
+
+    The constructor takes the levels in any order, and sorts them. The index of a
+    level in this order is the `z` of a tile.
+    """
+
+    crs: CRS
+    """The coordinate reference system of the levels."""
+
+    def __post_init__(self) -> None:
+        if len(self.levels) == 0:
+            raise ValueError("AffineTileset needs at least one level")
+
+        levels = sorted(self.levels, key=_pixel_size, reverse=True)
+        for coarser, finer in pairwise(levels):
+            if _pixel_size(coarser) == _pixel_size(finer):
+                raise ValueError(
+                    "AffineTileset needs levels of different pixel sizes to order "
+                    f"them, and two levels have the pixel size {_pixel_size(finer)}",
+                )
+
+        object.__setattr__(self, "levels", tuple(levels))
+        if not isinstance(self.crs, CRS):
+            object.__setattr__(self, "crs", CRS.from_user_input(self.crs))
+
+    @classmethod
+    def from_tms(cls, tms: TileMatrixSet) -> AffineTileset:
+        """Create a tileset from a morecantile `TileMatrixSet`, with one level per tile matrix.
+
+        Args:
+            tms: The tile matrix set.
+
+        Raises:
+            ValueError: If a tile matrix has `variableMatrixWidths`, which an
+                affine level cannot describe.
+
+        Returns:
+            A new AffineTileset instance.
+
+        """
+        from affine import Affine
+
+        crs = CRS.from_user_input(tms.crs.root)
+        northing_first = _northing_is_first(tms, crs)
+        levels = []
+        for matrix in tms.tileMatrices:
+            if matrix.variableMatrixWidths:
+                raise ValueError(
+                    f"Tile matrix {matrix.id!r} has variableMatrixWidths, which an "
+                    "affine level cannot describe",
+                )
+
+            # `pointOfOrigin` is in the axis order of the CRS.
+            first, second = matrix.pointOfOrigin
+            x0, y0 = (second, first) if northing_first else (first, second)
+            sign = 1.0 if matrix.cornerOfOrigin == "bottomLeft" else -1.0
+            transform = Affine(
+                matrix.cellSize,
+                0.0,
+                x0,
+                0.0,
+                sign * matrix.cellSize,
+                y0,
+            )
+            level = AffineLevel(
+                transform=transform,
+                width=matrix.matrixWidth * matrix.tileWidth,
+                height=matrix.matrixHeight * matrix.tileHeight,
+                tile_width=matrix.tileWidth,
+                tile_height=matrix.tileHeight,
+            )
+            levels.append(level)
+
+        return cls(levels, crs=crs)

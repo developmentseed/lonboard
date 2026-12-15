@@ -6,14 +6,16 @@ import type {
 import { TileLayer } from "@deck.gl/geo-layers";
 import { BitmapLayer } from "@deck.gl/layers";
 import type {
+  AffineTilesetLevelOptions,
   GetTileDataOptions,
   MinimalTileData,
+  RasterTilesetDescriptor,
 } from "@developmentseed/deck.gl-raster";
 import {
+  AffineTileset,
+  AffineTilesetLevel,
   RasterTileLayer,
-  TileMatrixSetAdaptor,
 } from "@developmentseed/deck.gl-raster";
-import type { TileMatrixSet } from "@developmentseed/morecantile";
 import type { Pipeline } from "@developmentseed/raster-expr-webgpu-runtime";
 import { createPipeline } from "@developmentseed/raster-expr-webgpu-runtime";
 import type { WidgetModel } from "@jupyter-widgets/base";
@@ -84,7 +86,8 @@ interface Drawing {
 export class RasterModel extends BaseLayerModel {
   static layerType = "raster";
 
-  protected tileMatrixSet: TileMatrixSet | null | undefined;
+  /** The tileset's levels, in any order; `null` means Web Mercator XYZ tiles */
+  protected affineLevels: AffineTilesetLevelOptions[] | null | undefined;
   /** PROJJSON CRS */
   protected crs: PROJJSONDefinition | undefined;
   protected tileSize: TileLayerProps["tileSize"];
@@ -133,7 +136,7 @@ export class RasterModel extends BaseLayerModel {
   constructor(model: WidgetModel, updateStateCallback: () => void) {
     super(model, updateStateCallback);
 
-    this.initRegularAttribute("_tile_matrix_set", "tileMatrixSet");
+    this.initRegularAttribute("_tileset", "affineLevels");
     this.initCrs("_crs");
     this.initRegularAttribute("_shader", "shader");
     this.initRenderVersion();
@@ -637,24 +640,34 @@ export class RasterModel extends BaseLayerModel {
   }
 
   /**
-   * The tile grid of `tileMatrixSet` in the source CRS. Memoized because
-   * deck.gl-raster reloads every tile when it gets a new descriptor object.
+   * The tile grid of `affineLevels` in the source CRS. Python gives the levels
+   * coarsest first, as deck.gl-raster expects, so the `z` of a tile is the
+   * index of its level in Python. Memoized because deck.gl-raster reloads
+   * every tile when it gets a new descriptor object.
    */
-  protected tilesetDescriptor = memoizeOne(
+  protected affineTilesetDescriptor = memoizeOne(
     (
-      tileMatrixSet: TileMatrixSet,
+      levels: AffineTilesetLevelOptions[],
       converters: NonNullable<RasterModel["converters"]>,
     ) =>
-      new TileMatrixSetAdaptor(tileMatrixSet, {
-        projectTo4326: (x, y) => converters[4326].forward([x, y]),
-        projectFrom4326: (x, y) => converters[4326].inverse([x, y]),
-        projectTo3857: (x, y) => converters[3857].forward([x, y]),
-        projectFrom3857: (x, y) => converters[3857].inverse([x, y]),
+      new AffineTileset({
+        levels: levels.map((level) => new AffineTilesetLevel(level)),
+        ...projectionFns(converters),
       }),
   );
 
-  renderTileMatrixSet(
-    tilesetDescriptor: TileMatrixSetAdaptor,
+  /** The `AffineTileset` for the current `_tileset`, or `null` if there is none. */
+  affineTileset(): AffineTileset | null {
+    const { affineLevels, converters } = this;
+    if (!affineLevels || !converters) {
+      return null;
+    }
+
+    return this.affineTilesetDescriptor(affineLevels, converters);
+  }
+
+  renderDescriptor(
+    tilesetDescriptor: RasterTilesetDescriptor,
   ): RasterTileLayer<TileData | null> {
     return new RasterTileLayer<TileData | null>({
       ...this.baseLayerProps(),
@@ -666,7 +679,7 @@ export class RasterModel extends BaseLayerModel {
   }
 
   renderExpression(
-    tilesetDescriptor: TileMatrixSetAdaptor,
+    tilesetDescriptor: RasterTilesetDescriptor,
   ): RasterTileLayer<TileRecord | null> {
     return new RasterTileLayer<TileRecord | null>({
       ...this.baseLayerProps(),
@@ -716,18 +729,16 @@ export class RasterModel extends BaseLayerModel {
     | TileLayer
     | RasterTileLayer<TileData | null>
     | RasterTileLayer<TileRecord | null> {
-    const tileMatrixSet = this.tileMatrixSet;
-    const converters = this.converters;
-    if (!tileMatrixSet || !converters) {
+    const affineTileset = this.affineTileset();
+    if (!affineTileset) {
       return this.renderWebMercatorTiles();
     }
 
-    const tilesetDescriptor = this.tilesetDescriptor(tileMatrixSet, converters);
     if (this.shader) {
-      return this.renderExpression(tilesetDescriptor);
+      return this.renderExpression(affineTileset);
     }
 
-    return this.renderTileMatrixSet(tilesetDescriptor);
+    return this.renderDescriptor(affineTileset);
   }
 
   finalize(): void {
@@ -760,6 +771,20 @@ function tileRunnersForTests(): Map<string, TileRunner> {
   };
   scope.__lonboardTileRunners ??= new Map();
   return scope.__lonboardTileRunners;
+}
+
+/** Projection functions between the source CRS and EPSG:4326 / EPSG:3857 for a tileset descriptor. */
+function projectionFns(converters: NonNullable<RasterModel["converters"]>) {
+  return {
+    projectTo4326: (x: number, y: number): [number, number] =>
+      converters[4326].forward([x, y]),
+    projectFrom4326: (x: number, y: number): [number, number] =>
+      converters[4326].inverse([x, y]),
+    projectTo3857: (x: number, y: number): [number, number] =>
+      converters[3857].forward([x, y]),
+    projectFrom3857: (x: number, y: number): [number, number] =>
+      converters[3857].inverse([x, y]),
+  };
 }
 
 function dataViewToImageBitmap(

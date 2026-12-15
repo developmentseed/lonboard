@@ -12,11 +12,10 @@ from lonboard.traits._base import FixedErrorTraitType
 if TYPE_CHECKING:
     from collections.abc import Callable
 
-    from morecantile import TileMatrixSet
     from traitlets.traitlets import HasTraits, TraitType
 
     from lonboard.layer import RasterLayer
-    from lonboard.raster import EncodedImage, RasterSource
+    from lonboard.raster import AffineTileset, EncodedImage, RasterSource
     from lonboard.raster._drawing import Callback, Expression
 
 
@@ -59,21 +58,42 @@ class ProjectionTrait(FixedErrorTraitType):
             self.error(obj, value, info="to be a valid CRS input (e.g. EPSG:4326)")
 
 
-def serialize_tile_matrix_set(tms: TileMatrixSet | None, _obj: Any) -> dict | None:
-    """Serialize a TileMatrixSet object to a dict."""
-    if tms is None:
+def meters_per_unit(crs: CRS) -> float:
+    """Meters per horizontal CRS unit, as a TileMatrixSet's `metersPerUnit`."""
+    # pyproj gives the size of the unit of an axis: in meters for a length, and
+    # in radians for an angle. So the name of the unit is not read, which a CRS
+    # from WKT can write in more than one way.
+    factor = crs.axis_info[0].unit_conversion_factor
+    if crs.is_geographic:
+        # One radian along the equator is the semi-major axis of the ellipsoid.
+        return factor * crs.ellipsoid.semi_major_metre
+
+    return factor
+
+
+def serialize_tileset(tileset: AffineTileset | None, _obj: Any) -> list[dict] | None:
+    """Serialize a tileset's levels as deck.gl-raster `AffineTilesetLevelOptions`."""
+    if tileset is None:
         return None
 
-    return tms.model_dump(mode="json", exclude_none=True)
+    mpu = meters_per_unit(tileset.crs)
+    return [
+        {
+            "affine": [float(v) for v in tuple(level.transform)[:6]],
+            "arrayWidth": level.width,
+            "arrayHeight": level.height,
+            "tileWidth": level.tile_width,
+            "tileHeight": level.tile_height,
+            "mpu": mpu,
+        }
+        for level in tileset.levels
+    ]
 
 
-class TileMatrixSetTrait(FixedErrorTraitType):
-    """Validation for TileMatrixSet.
+class RasterTilesetTrait(FixedErrorTraitType):
+    """Validation for a raster tile grid.
 
-    This allows as input:
-
-    - a morecantile [TileMatrixSet][morecantile.models.TileMatrixSet] object
-    - Python `dict` representing a TileMatrixSet.
+    This allows as input an [AffineTileset][lonboard.raster.AffineTileset].
     """
 
     def __init__(
@@ -83,18 +103,18 @@ class TileMatrixSetTrait(FixedErrorTraitType):
     ) -> None:
         super().__init__(*args, **kwargs)
 
-        self.tag(sync=True, to_json=serialize_tile_matrix_set)
+        self.tag(sync=True, to_json=serialize_tileset)
 
     def validate(self, obj: HasTraits | None, value: Any) -> Any:
-        from morecantile.models import TileMatrixSet
+        # `lonboard.raster` imports `lonboard.traits`, so this module imports from
+        # it at the call, and not at the top.
+        from lonboard.raster import AffineTileset
 
-        if isinstance(value, TileMatrixSet):
+        # An `AffineTileset` checks its levels when it is made.
+        if isinstance(value, AffineTileset):
             return value
 
-        try:
-            return TileMatrixSet(**value)
-        except:  # noqa: E722
-            self.error(obj, value, info="to be a valid TileMatrixSet dict")
+        return self.error(obj, value, info="to be an AffineTileset")
 
 
 class RasterRenderTrait(FixedErrorTraitType):

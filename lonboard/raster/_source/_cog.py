@@ -7,6 +7,7 @@ import numpy as np
 from pyproj.transformer import Transformer
 
 from lonboard._geoarrow.ops import Bbox
+from lonboard.raster._models import AffineLevel, AffineTileset
 from lonboard.raster._source._base import (
     RasterSource,
     StorageType,
@@ -86,7 +87,6 @@ class COGSource(RasterSource["Tile"]):
 
         """
         from async_geotiff.enums import Interleaving
-        from async_geotiff.tms import generate_tms
 
         self._geotiff = geotiff
         self._dtype = _storage_type(geotiff.dtype)
@@ -119,15 +119,23 @@ class COGSource(RasterSource["Tile"]):
                     f"The GeoTIFF has the interleaving {other}, and a source reads only pixel and band interleaving",
                 )
 
-        # Overviews are listed finest first, and the grid has the coarsest level
-        # first.
-        self._images: list[GeoTIFF | Overview] = [
-            *reversed(geotiff.overviews),
-            geotiff,
+        images: list[GeoTIFF | Overview] = [geotiff, *geotiff.overviews]
+        levels = [
+            AffineLevel(
+                transform=image.transform,
+                width=image.width,
+                height=image.height,
+                tile_width=image.tile_width,
+                tile_height=image.tile_height,
+            )
+            for image in images
         ]
         self._has_mask = _has_mask(geotiff)
-        self._tile_matrix_set = generate_tms(geotiff)
-        self._crs = geotiff.crs
+        self._tileset = AffineTileset(levels, crs=geotiff.crs)
+
+        # The `z` of a tile is the index of its level in the tileset, which has
+        # the coarsest level first. So the images have the order of its levels.
+        self._images = [images[levels.index(level)] for level in self._tileset.levels]
 
         transformer = Transformer.from_crs(geotiff.crs, "EPSG:4326", always_xy=True)
         min_x, min_y, max_x, max_y = transformer.transform_bounds(*geotiff.bounds)
