@@ -267,8 +267,7 @@ export class RasterModel extends BaseLayerModel {
   ): Promise<TileData | null> => {
     const { index } = tile;
     const { signal } = tile;
-    const { x, y } = index;
-    const z = this.pythonLevelIndex(index.z);
+    const { x, y, z } = index;
 
     const [message, buffers] = await invoke<TileResponse>(
       this.model,
@@ -319,8 +318,7 @@ export class RasterModel extends BaseLayerModel {
     }
 
     const { device, signal } = options;
-    const { x, y } = tile.index;
-    const z = this.pythonLevelIndex(tile.index.z);
+    const { x, y, z } = tile.index;
 
     try {
       const [message, buffers] = await invoke<ExpressionTileResponse>(
@@ -642,31 +640,20 @@ export class RasterModel extends BaseLayerModel {
   }
 
   /**
-   * The tile grid of `affineLevels` in the source CRS, with its levels sorted
-   * coarsest first as deck.gl-raster expects, and for each sorted level the
-   * index of that level in `affineLevels`, which is what Python's
-   * `fetch_tile` receives as `z`. Memoized because deck.gl-raster reloads
+   * The tile grid of `affineLevels` in the source CRS. Python gives the levels
+   * coarsest first, as deck.gl-raster expects, so the `z` of a tile is the
+   * index of its level in Python. Memoized because deck.gl-raster reloads
    * every tile when it gets a new descriptor object.
    */
   protected affineTilesetDescriptor = memoizeOne(
     (
       levels: AffineTilesetLevelOptions[],
       converters: NonNullable<RasterModel["converters"]>,
-    ) => {
-      const sorted = levels
-        .map((level, pythonIndex) => ({
-          level: new AffineTilesetLevel(level),
-          pythonIndex,
-        }))
-        .sort((a, b) => b.level.metersPerPixel - a.level.metersPerPixel);
-      return {
-        tileset: new AffineTileset({
-          levels: sorted.map(({ level }) => level),
-          ...projectionFns(converters),
-        }),
-        pythonIndex: sorted.map(({ pythonIndex }) => pythonIndex),
-      };
-    },
+    ) =>
+      new AffineTileset({
+        levels: levels.map((level) => new AffineTilesetLevel(level)),
+        ...projectionFns(converters),
+      }),
   );
 
   /** The `AffineTileset` for the current `_tileset`, or `null` if there is none. */
@@ -676,22 +663,7 @@ export class RasterModel extends BaseLayerModel {
       return null;
     }
 
-    return this.affineTilesetDescriptor(affineLevels, converters).tileset;
-  }
-
-  /**
-   * The index into the Python tileset's `levels` of the tileset level `z`, which is the
-   * `z` Python's `fetch_tile` receives. Identity without affine levels.
-   */
-  pythonLevelIndex(z: number): number {
-    const { affineLevels, converters } = this;
-    if (!affineLevels || !converters) {
-      return z;
-    }
-
-    return this.affineTilesetDescriptor(affineLevels, converters).pythonIndex[
-      z
-    ];
+    return this.affineTilesetDescriptor(affineLevels, converters);
   }
 
   renderDescriptor(

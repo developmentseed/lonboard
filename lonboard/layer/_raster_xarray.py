@@ -368,7 +368,7 @@ def build_from_xarray(  # noqa: PLR0913
 
     loader = WindowLoader(use_async=da.chunks is None)
     return RasterLayer._from_tiles(  # noqa: SLF001
-        _tileset=AffineTileset([level], crs),
+        _tileset=AffineTileset([level], crs=crs),
         _fetch_tile=make_fetch_tile([da], [level], y_dim, x_dim, loader),
         _render_tile=render,
         _bounds=bounds,

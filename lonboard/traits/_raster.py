@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import math
 from typing import TYPE_CHECKING, Any
 
 from pyproj import CRS
@@ -61,16 +60,15 @@ class ProjectionTrait(FixedErrorTraitType):
 
 def meters_per_unit(crs: CRS) -> float:
     """Meters per horizontal CRS unit, as a TileMatrixSet's `metersPerUnit`."""
-    unit_name = crs.axis_info[0].unit_name
-    if unit_name == "metre":
-        return 1.0
-    if unit_name == "degree":
-        return 2 * math.pi * crs.ellipsoid.semi_major_metre / 360.0
-    if unit_name == "foot":
-        return 0.3048
-    if unit_name == "US survey foot":
-        return 0.30480060960121924
-    raise ValueError(f"Unsupported CRS unit {unit_name!r}")
+    # pyproj gives the size of the unit of an axis: in meters for a length, and
+    # in radians for an angle. So the name of the unit is not read, which a CRS
+    # from WKT can write in more than one way.
+    factor = crs.axis_info[0].unit_conversion_factor
+    if crs.is_geographic:
+        # One radian along the equator is the semi-major axis of the ellipsoid.
+        return factor * crs.ellipsoid.semi_major_metre
+
+    return factor
 
 
 def serialize_tileset(tileset: RasterTileset | None, _obj: Any) -> list[dict] | None:
@@ -96,8 +94,7 @@ class RasterTilesetTrait(FixedErrorTraitType):
     """Validation for a raster tile grid.
 
     This allows as input any [RasterTileset][lonboard.raster.RasterTileset] with at
-    least one level, such as an [AffineTileset][lonboard.raster.AffineTileset] or a
-    [TileMatrixSetAdaptor][lonboard.raster.TileMatrixSetAdaptor].
+    least one level, such as an [AffineTileset][lonboard.raster.AffineTileset].
     """
 
     def __init__(

@@ -699,8 +699,7 @@ class RasterLayer(BaseLayer, Generic[T]):
             A new RasterLayer instance.
 
         """
-        # Overviews are listed finest first; levels go coarsest first.
-        images: list[GeoTIFF | Overview] = [*reversed(geotiff.overviews), geotiff]
+        images: list[GeoTIFF | Overview] = [geotiff, *geotiff.overviews]
         levels = [
             AffineLevel(
                 transform=image.transform,
@@ -711,6 +710,11 @@ class RasterLayer(BaseLayer, Generic[T]):
             )
             for image in images
         ]
+        tileset = AffineTileset(levels, crs=geotiff.crs)
+
+        # The `z` of a tile is the index of its level in the tileset, which has
+        # the coarsest level first. So the images have the order of its levels.
+        images = [images[levels.index(level)] for level in tileset.levels]
 
         async def geotiff_fetch_tile(
             x: int,
@@ -728,7 +732,7 @@ class RasterLayer(BaseLayer, Generic[T]):
         )
 
         return RasterLayer._from_tiles(
-            _tileset=AffineTileset(levels, geotiff.crs),
+            _tileset=tileset,
             _fetch_tile=geotiff_fetch_tile,
             _render_tile=render,
             _bounds=Bbox(*wgs84_bounds),
@@ -800,7 +804,7 @@ class RasterLayer(BaseLayer, Generic[T]):
     ).tag(sync=True)  # type: ignore
     """The tile grid, as a [RasterTileset][lonboard.raster.RasterTileset].
 
-    Its levels may be in any order; `fetch_tile` receives the index into
+    Its levels are coarsest first, and `fetch_tile` receives the index into
     `levels` as `z`. `None` means standard Web Mercator XYZ tiles, as PMTiles
     archives use.
     """
