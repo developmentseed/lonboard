@@ -18,8 +18,18 @@
       "width": 2,
       "height": 1,
       "arrays": [
-        { "name": "red", "dtype": "uint8", "axes": ["y", "x"], "mask": "red-mask" },
-        { "name": "nir", "dtype": "uint16", "axes": [1, "y", "x"], "mask": null }
+        {
+          "name": "red",
+          "dtype": "uint8",
+          "axes": ["y", "x"],
+          "mask": "red-mask"
+        },
+        {
+          "name": "nir",
+          "dtype": "uint16",
+          "axes": [1, "y", "x"],
+          "mask": null
+        }
       ]
     },
     "error": { "type": "error", "error": "No such tile" }
