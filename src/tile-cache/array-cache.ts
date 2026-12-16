@@ -11,7 +11,7 @@ export interface TileIndex {
 /**
  * Keeps arrays of tiles in memory, by the name of the array and the tile.
  *
- * One name is one array of one source, whose data does not change. So an array
+ * One name must be one array of one source, whose data does not change. So an array
  * in the cache is never old, and it leaves the cache only for the limit: the
  * array that was used least recently goes first.
  */
