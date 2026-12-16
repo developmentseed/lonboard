@@ -87,7 +87,7 @@ With the page memory, on the same tree, the five changes make 2 requests in plac
 | **Python disk** | The raw bytes of the store | Source, path in the store, byte range | A temporary directory of the kernel | 1 GiB per kernel | with `ZarrSource` |
 | **Browser disk** | The raw bytes of the store | File, byte range | The origin of the page | To decide | in deck.gl-raster |
 
-The page of Lonboard has no raw bytes, because Python opens the store. So the browser disk is a level of deck.gl-raster and not of Lonboard.
+The page of Lonboard has no raw bytes, because Python opens the store. So the browser disk is a level of deck.gl-raster and not of Lonboard. Kyle decided this on 2026-12-16: "it's fine for OPFS to not exist for Lonboard, only for deck.gl-raster".
 
 Each level evicts what was used least recently.
 
