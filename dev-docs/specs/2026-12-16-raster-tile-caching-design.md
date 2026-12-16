@@ -1,9 +1,10 @@
 # Raster tile caching design
 
 **Date:** 2026-12-15
-**PRs:** none yet. The first one goes below [#1359](https://github.com/developmentseed/lonboard/pull/1359), which waits for it.
-**Status:** A proposal, for Kyle's review. No code is written.
+**PRs:** [#1432](https://github.com/developmentseed/lonboard/pull/1432) (step 1), [#1433](https://github.com/developmentseed/lonboard/pull/1433) (step 2) and [#1434](https://github.com/developmentseed/lonboard/pull/1434) (step 3), one stack. [#1359](https://github.com/developmentseed/lonboard/pull/1359) goes on top of it.
+**Status:** Kyle accepted the recommendations on 2026-12-15 ("all of those recommendations sound good for now"). The page memory is a prototype in the PRs above. The kernel memory is not started.
 **Scope:** The data of the tiles of a `RasterLayer`, on the GPU, in the page, in the browser's disk storage, in the Python kernel and on Python's disk. Not in scope: a public API for caching, a change to the public API of deck.gl-raster, animation.
+**Amended:** 2026-12-16: the choices are decided. A sharded Zarr array is the work of the later `ZarrSource`. The page memory is written and measured. It needs a small change in Python, because only #1359 named the arrays of a tile request.
 
 ## The question
 
@@ -18,9 +19,9 @@ His rules for the answer:
 - **Keep it internal.** No public API and no promise about caching, so that the design can move to deck.gl-raster later.
 - **The target is data that comes from an object store over a network.** Data in memory needs no cache in Python, and a local file needs no disk cache.
 
-## Choices for Kyle
+## Choices
 
-Each one has a recommendation, which the rest of this document assumes. Only choices 4, 5 and 6 affect the first PRs.
+Kyle took the recommendation of each one "for now". The alternatives stay here for a later change. Only choices 4, 5 and 6 affect the first PRs.
 
 1. **How does a disk cache know that its data is current?** An object can change at the same URL.
    - *Recommended:* keep data on disk only with a version that can be checked: an Icechunk snapshot, or an `ETag` that is checked again once per session. Data with no version does not go to disk.
@@ -44,8 +45,8 @@ Each one has a recommendation, which the rest of this document assumes. Only cho
 ## Short answer
 
 - **The page is the level that matters, and it has no cache of arrays today.** Its only cache is the tile cache of deck.gl, which holds the arrays on the GPU in the form that one shader reads. A shader that reads other arrays drops everything.
-- **Keep each array in the memory of the page, by its name and its tile.** A new `render` then uploads the arrays that the page has, and asks Python only for those that it lacks. The tile request can already name its arrays, so this first step needs no change in Python.
-- **Change the tiles in place.** deck.gl can empty one tile, load it again and show a coarser tile meanwhile. I ran this, and it needs no change in deck.gl or deck.gl-raster.
+- **Keep each array in the memory of the page, by its name and its tile.** A new `render` then uploads the arrays that the page has, and asks Python only for those that it lacks. In #1359 the tile request names its arrays already, and the first PR brings that to `main`.
+- **Change the tiles in place.** deck.gl can empty one tile, load it again and show a coarser tile meanwhile. It needs no change in deck.gl or deck.gl-raster.
 - **Next, keep decoded chunks in the kernel.** Today, tiles that share a chunk each read it from the store.
 - **Build no disk cache now.** Both need an identity for the data that the current sources cannot give.
 
@@ -70,6 +71,8 @@ Python has no cache. For each tile request it reads the store again:
 | One tile, two times | 2 | 1 |
 | 4 tiles of 300 px, on chunks of 400 px | **9** | 4 |
 | 16 tiles of 512 px, inside one chunk of 4096 px | **16** | 1 |
+
+With the page memory, on the same tree, the five changes make 2 requests in place of 10: each tile asks for `hillshade` one time.
 
 ## The levels
 
@@ -155,7 +158,7 @@ This is with page memory and kernel memory in place. "Run" is the shader and its
 
 The compile of a shader took 0.3 to 23 ms, and 147 ms for the first one after the browser started.
 
-**One cost here is not a cache miss.** A parameter runs the shader on each tile that deck.gl keeps, also on hidden ones. With one `float32` array, 256 MiB holds about 113 tiles of 512 px, so after a long pan a step of a slider does about 7 times the work of 16 visible tiles. The page must run the visible tiles first, and a hidden one only when it comes back. This is a separate small PR.
+**One cost here is not a cache miss.** A parameter runs the shader on each tile that deck.gl keeps, also on hidden ones. With one `float32` array, 256 MiB holds about 113 tiles of 512 px, so after a long pan a step of a slider does about 7 times the work of 16 visible tiles. So a change runs only the visible tiles and empties the hidden ones. A hidden tile runs when it comes back, on its arrays in the page memory.
 
 ## How a new `render` works in the page
 
@@ -184,7 +187,7 @@ The grid of the tiles follows the chunks of the first variable. Four cases do no
 |---|---|---|
 | Another variable has other chunks | 9 reads of 4 chunks | Kernel memory: 4 reads |
 | A chunk is larger than 2048 px | Tiles of 512 px, and each one reads the whole chunk | Kernel memory: 1 read |
-| **The array is sharded** | **A tile is a whole shard:** 2048 px for inner chunks of 512 px | Use the inner chunks. A separate fix, because this is in `main` |
+| **The array is sharded** | **A tile is a whole shard:** 2048 px for inner chunks of 512 px, because xarray gives the shard as the preferred chunk | The later `ZarrSource` knows the shards, and its tiles follow the inner chunks |
 | A chunk has many time steps | The next time step reads the same chunks again | Python disk, or a user's own caching store |
 
 **Rechunk in the kernel, and not in the page or for the GPU.** The kernel reads whole chunks and cuts tiles from them. The page then has one array for each tile, which is what the GPU draws. To cut in the page would send data that the map does not show.
@@ -211,16 +214,19 @@ Two things need a better form upstream than Lonboard can give them:
 
 ## Order of the work
 
-1. **The page memory, and the change in place.** One PR on `main`, below #1359. It changes only the page.
-   - On `main`, each source has one array. There, the PR shows its use when a tile comes back after deck.gl dropped it, and when a second layer draws the same source: Python gets no request.
-   - #1359 goes on top, and gets one browser test: `DEM`, then `hillshade`, then both, then `DEM`. Python must get requests for `hillshade` only, and for each tile one time.
-   - The cache, its limit and the missing names have unit tests, with no browser.
+1. **The page names the arrays of a tile request.** This part of #1359 comes first, so that the page can ask for one array.
+2. **The page memory, and the change in place.** #1359 goes on top of it.
    - A reply with a mask and more than one array is an error for now, because the message does not say which array a mask belongs to. No source sends one yet.
-2. **Tiles of a sharded array.** A small fix on its own.
-3. **Visible tiles first,** for a change of a parameter.
+3. **Only visible tiles run** for a change of a parameter.
 4. **The kernel memory,** with one read for each chunk.
 
-**After step 1, #1359 can merge.** A change of `render` on arrays that the page has then takes about 0.1 s for 16 tiles, with no request.
+**After step 2, #1359 can merge.** This is the time from the new value of `render` in Python until each of 16 tiles of 512 px shows it. The data is in the memory of Python, so a store on a network adds its own time to each request:
+
+| New `render` | #1359 alone | With steps 1 to 3 |
+|---|---|---|
+| An array that the page never had | 0.9 s, 16 requests | 0.9 s, 16 requests |
+| One array that the page had before | 0.9 s, 16 requests | **0.12 s, no request** |
+| Two arrays that the page had before | 1.7 s, 16 requests | **0.15 s, no request** |
 
 ## What I would not build yet
 
@@ -237,5 +243,6 @@ Two things need a better form upstream than Lonboard can give them:
 - **Requests:** a script that counts the calls of Python at #1359, in Chromium with a software GPU.
 - **Reads of chunks:** a Zarr store that counts its reads, with zarr-python 3.4.2 and xarray 2026.12.0, on a local disk.
 - **Tiles of deck.gl:** the class `Tileset2D` alone, in Node.
+- **Time of a new `render`:** the prototype on top of #1359, on the same GPU, the median of 6 changes.
 
-**Not run:** the change in place in a whole layer on a map, the widgets after a reload of the page, and front ends other than JupyterLab. The sum of 0.1 s comes from the steps, and not from a working version. The factor of 7 for hidden tiles is a calculation.
+**Not run:** the widgets after a reload of the page, and front ends other than the test page of Solara. The factor of 7 for hidden tiles is a calculation.
