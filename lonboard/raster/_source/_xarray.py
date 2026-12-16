@@ -35,6 +35,7 @@ from lonboard.raster._source._xarray_grid import (
     dataset_crs,
     dataset_variables,
     default_min_zoom,
+    grid_mapping_coords,
     level_for,
     multiscale_levels,
     roll_longitude,
@@ -211,11 +212,16 @@ class XarraySource(RasterSource[TileT]):
 
     The grid of the data comes from the 1-D coordinates of its spatial dims, which
     are the centers of the pixels, or from `transform`. Its CRS comes from `crs`, or
-    from the GeoZarr attributes `proj:code`, `proj:wkt2` or `proj:projjson` of the
-    Dataset or of each array, or is `EPSG:4326` for spatial dims named like
-    longitude and latitude. A longitude of 0 to 360 is moved to -180 to 180. A tile
-    is a whole number of chunks of the first array, of at least 256 pixels, and 512
-    pixels for an array with no chunks.
+    from the metadata of the data: the GeoZarr attributes `proj:code`, `proj:wkt2`
+    or `proj:projjson` of the Dataset or of each array, or a CF grid mapping, such
+    as the coordinate `spatial_ref` that rioxarray writes. A source of a Dataset
+    reads the grid mapping that a variable names, also where xarray keeps it as a
+    data variable. xarray keeps the grid mapping of a netCDF or Zarr file as a
+    coordinate of a DataArray only with `decode_coords="all"`. With no CRS in the
+    metadata, the CRS is `EPSG:4326` for spatial dims named like longitude and
+    latitude. A longitude of 0 to 360 is moved to -180 to 180. A tile is a whole
+    number of chunks of the first array, of at least 256 pixels, and 512 pixels for
+    an array with no chunks.
 
     A GeoZarr multiscale tree is a source too, with
     [from_datatree][lonboard.raster.XarraySource.from_datatree]: the source has one
@@ -353,7 +359,9 @@ class XarraySource(RasterSource[TileT]):
                 or if a Dataset has no such array, arrays on two grids, or the name
                 of a variable that is not a string. If the source finds no CRS, two
                 CRSs or no regular grid, or if `dtype` is not a data type of an
-                expression or casts a float to an integer.
+                expression or casts a float to an integer. Also if the metadata of
+                an array states two CRSs, or names a grid mapping that the data
+                does not have or that gives no CRS.
             ImportError: If xarray or affine is not installed.
 
         """
@@ -365,6 +373,7 @@ class XarraySource(RasterSource[TileT]):
         match data:
             # A Dataset: an array for each variable, with the name of the variable.
             case xr.Dataset():
+                data = grid_mapping_coords(data)
                 variables = dataset_variables(data)
                 level = data[list(variables)]
                 form = _variables_form(variables, name=name, dtype=dtype)
@@ -467,8 +476,9 @@ class XarraySource(RasterSource[TileT]):
                 `spatial:transform` of a level is not six numbers of the
                 registration `"pixel"`, or if a level has neither a
                 `spatial:transform` nor a regular grid. If the source finds no CRS
-                or two, or if `dtype` is not a data type of an expression or casts a
-                float to an integer.
+                or two, or if the metadata of a level names a grid mapping that it
+                does not have, or if `dtype` is not a data type of an expression or
+                casts a float to an integer.
             ImportError: If xarray or affine is not installed.
 
         """

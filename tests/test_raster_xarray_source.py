@@ -11,6 +11,7 @@ import numpy as np
 import pytest
 import raster_expr as rx
 from affine import Affine
+from pyproj import CRS
 from raster_expr.client import Input, Program
 
 if TYPE_CHECKING:
@@ -105,6 +106,18 @@ def test_the_tileset_has_the_grid_of_the_coordinates():
 
 def test_the_crs_of_lat_lon_dims_is_wgs84():
     assert XarraySource(global_da())._tileset.crs.to_epsg() == 4326
+
+
+def test_the_crs_of_a_cf_grid_mapping_is_the_crs_of_the_source():
+    # As rioxarray.open_rasterio gives an array of a GeoTIFF: the bands, and the
+    # grid mapping as the coordinate `spatial_ref`, which the encoding names.
+    grid_mapping = CRS.from_epsg(3857)
+    attrs = {**grid_mapping.to_cf(), "spatial_ref": grid_mapping.to_wkt()}
+    da = band_da().assign_coords(spatial_ref=xr.DataArray(0, attrs=attrs))
+    da.attrs = {}
+    da.encoding["grid_mapping"] = "spatial_ref"
+
+    assert XarraySource(da)._tileset.crs.to_epsg() == 3857
 
 
 def test_the_bounds_and_the_center_are_in_wgs84():
