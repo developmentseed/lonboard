@@ -13,6 +13,7 @@ from lonboard.raster._source._base import (
     StorageType,
     TileArray,
     TileArrays,
+    _no_array_err,
     _require_raster_expr,
     _storage_type_of,
 )
@@ -31,7 +32,7 @@ from lonboard.raster._source._xarray_grid import (
 from lonboard.traits._raster import meters_per_unit
 
 if TYPE_CHECKING:
-    from collections.abc import Hashable, Mapping
+    from collections.abc import Hashable, Mapping, Sequence
 
     import xarray as xr
     from affine import Affine
@@ -241,15 +242,18 @@ class XarraySource(RasterSource["xr.DataArray"]):
             dims=dims,
         )
 
-    def _inputs(self) -> dict[str, Input]:
+    def _input(self, name: str) -> Input | None:
         from raster_expr.client import Program
+
+        if name != self._name:
+            return None
 
         # A program gives each array that it reads as an `Input`. A plane of the
         # input of this source is a program of its own: the whole input of an
         # array of `(y, x)`, and one band of an array of `(band, y, x)`.
         expr = self.to_expr()
         plane = expr if self._band_count is None else expr[0]
-        return Program(plane.astype("float32")).inputs
+        return Program(plane.astype("float32")).inputs[name]
 
     async def _fetch_tile(self, x: int, y: int, z: int) -> xr.DataArray:
         level = self._tileset.levels[z]
@@ -258,7 +262,23 @@ class XarraySource(RasterSource["xr.DataArray"]):
         window = self._arrays[z].isel({self._y_dim: rows, self._x_dim: columns})
         return await self._loader.load(window)
 
+    async def _fetch_arrays(
+        self,
+        x: int,
+        y: int,
+        z: int,
+        names: Sequence[str],
+    ) -> TileArrays:
+        # The source gives one array, so a shader that reads an array of the source
+        # reads that one.
+        for name in names:
+            if name != self._name:
+                raise _no_array_err(name)
+
+        return self._tile_arrays(await self._fetch_tile(x, y, z))
+
     def _tile_arrays(self, tile: xr.DataArray) -> TileArrays:
+        """Return the array of a tile, in the order of the bytes of the input."""
         storage_type = self._storage_type()
         values = tile.values
         _check_range(values, storage_type)

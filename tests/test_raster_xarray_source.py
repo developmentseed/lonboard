@@ -58,7 +58,8 @@ def fetch(source: XarraySource, x: int, y: int, z: int) -> xr.DataArray:
 
 def input_of(source: XarraySource) -> Input:
     """Return the one input of the source, as a program reads it."""
-    [image] = source._inputs().values()
+    image = source._input(source._name)
+    assert image is not None
     return image
 
 
@@ -372,7 +373,7 @@ def test_a_layer_of_a_color_replies_with_the_arrays_of_a_tile():
     source = XarraySource(global_da("uint8"))
     layer = RasterLayer(source, render=gray(source))
 
-    response, buffers, tile = reply_of_first_tile(layer)
+    response, buffers, [tile] = reply_of_first_tile(layer)
     assert response == {
         "type": "arrays",
         "width": 360,
