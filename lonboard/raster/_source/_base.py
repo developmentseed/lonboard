@@ -100,6 +100,9 @@ class RasterSource(ABC, Generic[T]):
         Expressions are experimental. This API can change in a later version.
     """
 
+    _names: tuple[str, ...]
+    """The name of each array of this source, which is the name of its `rx.input`."""
+
     _tileset: AffineTileset
     """The tile grid of the data, with its coordinate reference system."""
 
@@ -166,10 +169,18 @@ class RasterSource(ABC, Generic[T]):
                 )
 
     @abstractmethod
-    async def _fetch_tile(self, x: int, y: int, z: int) -> T:
-        """Fetch the tile at column `x` and row `y` of the level `z` of the grid, for a callback."""
+    async def _fetch_tile(self, x: int, y: int, z: int, names: Sequence[str]) -> T:
+        """Fetch the tile at column `x` and row `y` of the level `z` of the grid.
+
+        This is the one method of a source that reads data. The tile has the arrays of
+        the names `names`, which are some or all of `_names`. A callback gets the tile
+        as it is, and `_tile_arrays` gives its arrays for an expression.
+        """
 
     @abstractmethod
+    def _tile_arrays(self, tile: T) -> TileArrays:
+        """Return each array of a tile, in the order of the bytes of its input."""
+
     async def _fetch_arrays(
         self,
         x: int,
@@ -177,23 +188,19 @@ class RasterSource(ABC, Generic[T]):
         z: int,
         names: Sequence[str],
     ) -> TileArrays:
-        """Fetch the arrays of the names `names` of a tile, for an expression, and no other array.
-
-        The names are those of the inputs that the shader of the page reads, and
-        each array is in the order of the bytes of its input. An array with a mask
-        comes with its mask.
+        """Fetch the arrays of the names `names` of a tile, for an expression.
 
         Raises:
             ValueError: If this source gives no array of a name of `names`.
 
         """
+        for name in names:
+            if name not in self._names:
+                raise ValueError(
+                    f'The page asks for the array "{name}" of a tile, which this source does not give',
+                )
 
-
-def _no_array_err(name: str) -> ValueError:
-    """Return the error of a tile request for an array that the source does not give."""
-    return ValueError(
-        f'The page asks for the array "{name}" of a tile, which this source does not give',
-    )
+        return self._tile_arrays(await self._fetch_tile(x, y, z, names))
 
 
 def _storage_type_of(dtype: np.dtype) -> StorageType | None:

@@ -53,7 +53,7 @@ def band_da() -> xr.DataArray:
 
 
 def fetch(source: XarraySource, x: int, y: int, z: int) -> xr.DataArray:
-    return asyncio.run(source._fetch_tile(x, y, z))
+    return asyncio.run(source._fetch_tile(x, y, z, source._names))
 
 
 def input_of(source: XarraySource) -> Input:

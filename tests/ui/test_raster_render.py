@@ -454,7 +454,7 @@ class TwoArraySource(COGSource):
         z: int,
         names: Sequence[str],
     ) -> TileArrays:
-        arrays = self._tile_arrays(await self._fetch_tile(x, y, z))
+        arrays = self._tile_arrays(await self._fetch_tile(x, y, z, names))
         [array] = arrays.arrays
         copy = TileArray(name=self._copy_name, data=array.data, axes=array.axes)
         return TileArrays(

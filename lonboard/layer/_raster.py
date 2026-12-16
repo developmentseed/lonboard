@@ -346,8 +346,13 @@ class RasterLayer(BaseLayer, Generic[T]):
         # expression that does not fit its source comes at this line, before the
         # browser gets the shader.
         self._source = source
+
+        # A callback gets a tile with each array of the source.
+        async def fetch_tile(x: int, y: int, z: int) -> T:
+            return await source._fetch_tile(x, y, z, source._names)
+
         self._init_tiles(
-            fetch_tile=source._fetch_tile,
+            fetch_tile=fetch_tile,
             bounds=source._bounds,
             center=source._center,
         )

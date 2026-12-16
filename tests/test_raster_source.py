@@ -25,6 +25,7 @@ from lonboard.raster._messages import (
 from tests.geotiff_files import gradient, masked_quarter, write_geotiff
 
 if TYPE_CHECKING:
+    from collections.abc import Sequence
     from pathlib import Path
 
     from async_geotiff import Tile
@@ -66,31 +67,40 @@ def reply_of_first_tile(
 
     For an expression, the request names the arrays `arrays`, or else the arrays
     that the expression reads, as the page names the arrays of its shader. Return
-    the reply, its buffers, and each tile that `_fetch_tile` fetched: the tile of a
-    callback, or the tile of a `COGSource` whose arrays an expression reads.
+    the reply, its buffers, and each tile that `_fetch_tile` fetched.
     """
     sent = []
     layer.send = lambda content, buffers=None: sent.append((content, buffers))
 
     fetched: list[T] = []
-    fetch_tile = layer._fetch_tile
+    source = layer._source
 
-    async def fetch_and_keep(x: int, y: int, z: int) -> T:
-        tile = await fetch_tile(x=x, y=y, z=z)
-        fetched.append(tile)
-        return tile
+    # A source reads each tile with one method. A layer with no source has its own.
+    if source is not None:
+        fetch_named = source._fetch_tile
 
-    layer._fetch_tile = fetch_and_keep
+        async def fetch_and_keep(x: int, y: int, z: int, names: Sequence[str]) -> T:
+            tile = await fetch_named(x, y, z, names)
+            fetched.append(tile)
+            return tile
 
-    # The source of an expression fetches the arrays of a tile. A `COGSource`
-    # fetches them with its `_fetch_tile`.
+        source._fetch_tile = fetch_and_keep  # type: ignore[method-assign]
+    else:
+        fetch_tile = layer._fetch_tile
+
+        async def fetch_for_layer(x: int, y: int, z: int) -> T:
+            tile = await fetch_tile(x=x, y=y, z=z)
+            fetched.append(tile)
+            return tile
+
+        layer._fetch_tile = fetch_for_layer
+
     index = TileIndex(x=0, y=0, z=len(layer._tileset.levels) - 1)
     drawing = layer._drawing
     request: TileRequest
     if isinstance(drawing, Expression):
         names = drawing.program.inputs if arrays is None else arrays
         request = ArraysRequest(id="a-request", index=index, arrays=tuple(names))
-        drawing.source._fetch_tile = fetch_and_keep  # type: ignore[method-assign]
     else:
         request = ImageRequest(id="a-request", index=index)
 

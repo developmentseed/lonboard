@@ -261,7 +261,7 @@ def offset_on_map(
 
 
 def fetch(source: COGSource, x: int, y: int, z: int) -> Tile:
-    return run(source._fetch_tile(x, y, z))
+    return run(source._fetch_tile(x, y, z, source._names))
 
 
 def true_color_of_tile(tile: Tile) -> tuple[NDArray[np.uint8], NDArray[np.uint8]]:
