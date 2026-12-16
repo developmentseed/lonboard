@@ -115,6 +115,8 @@ A tile that needs a chunk that is being read waits for that read, and Python dro
 
 A pan inside a large chunk still reads it again later. If that is too slow in use, Python can keep such a chunk as a decoded file and map it into memory. I measured this with chunks of 64 MiB: a tile of 512 px takes 5 ms the first time and 0.15 ms after that, the process gets no private memory, and a new decode takes 189 ms. It breaks the rule of raw bytes on the disk, so it is only for a chunk that covers more than one tile.
 
+**An `XarraySource` takes any query of xarray.** Kyle: "I like the idea where the user just passes in any arbitrary xarray query". So Lonboard treats its data as decoded arrays from an unknown place, and it never looks for a store behind them. For a query that computes, such as a mean over time in dask, a tile that the page dropped computes again. The user can call `.persist()` first, and then dask keeps the result.
+
 ### Python disk
 
 **The raw bytes pass the store, so a store that wraps the real one can keep them.** It needs no hook in a codec. I tested this with zarr-python on an array that was open already, which is what a user gives to a `ZarrSource`: the source opens the array again on a wrapped store. A second read of the whole array then read nothing from the real store. The files took 8 MiB for 16 MiB of decoded data.
