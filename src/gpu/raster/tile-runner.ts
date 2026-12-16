@@ -153,7 +153,7 @@ export interface RunnerOwner {
   ) => SourceTile | null;
   /** A pass wrote new colors into the textures of the tiles. */
   readonly onPass: () => void;
-  /** A pass failed. The tiles keep the colors that they had. */
+  /** A pass failed. The tiles are empty, and deck.gl loads those in view again. */
   readonly onPassError: (error: unknown) => void;
 }
 
@@ -163,6 +163,8 @@ interface TileRun {
   readonly record: TileRecord;
   /** The arrays of the tile on the GPU. */
   readonly inputs: TileInputs;
+  /** The pipeline of the run. */
+  readonly pipeline: Pipeline;
   /**
    * The bytes of arrays that the pass uploaded for the run, or `null` for a run
    * on the arrays that the tile has.
@@ -214,8 +216,15 @@ export class TileRunner {
   private values: (number | boolean)[];
   /** One more at each change of a parameter, and at each new program. */
   private generation = 0;
+  /**
+   * The generation that the map shows. Each tile on the map has the colors of
+   * this one, so the map is never a mix of old and new colors.
+   */
+  private drawn = 0;
   /** Whether a loop of passes runs. */
   private passing = false;
+  /** What to call at the end of the pass that runs now. */
+  private passWaiters: (() => void)[] = [];
   /** Whether the runner runs, or why it does not. */
   private state: RunnerState = "running";
   /** The value of {@link TileRunner.overcountedBytes}. */
@@ -291,6 +300,10 @@ export class TileRunner {
    * tile lacks, also when the shader changes during the load. Then load the
    * arrays of {@link TileRunner.inputNames} and call this method again.
    *
+   * The promise resolves when the map shows the shader and the values that the
+   * tile ran with. A change during the load makes the tile wait for its pass, or
+   * run again.
+   *
    * The promise rejects with the reason of `signal` if it aborts, and with
    * the error of the runtime if the program does not run on the tile. It
    * rejects too if the layer destroys the runner before the tile has loaded:
@@ -307,32 +320,50 @@ export class TileRunner {
     this.throwIfDestroyed();
     // deck.gl loads a tile at an update, so it draws no emptied tile any more.
     this.destroyCleared();
-    const { pipeline } = this.program;
-    if (!this.hasInputs(tile)) {
-      return null;
-    }
+    const { signal } = options;
+    for (;;) {
+      if (!this.hasInputs(tile)) {
+        return null;
+      }
 
-    const { device, index, signal } = options;
+      const { pipeline } = this.program;
+      const shown = this.generation;
+      const inputs = this.upload(tile);
+      let color: Color;
+      try {
+        color = await this.run(inputs);
+        if (this.passing) {
+          await this.passEnd();
+        }
+        signal?.throwIfAborted();
+        this.throwIfDestroyed();
+      } catch (error) {
+        this.free(inputs);
+        throw error;
+      }
+
+      if (shown === this.drawn) {
+        return this.keep(tile, options, { inputs, pipeline, color, shown });
+      }
+
+      this.free(inputs);
+    }
+  }
+
+  /** Keep a tile that ran, with its color in two new textures. */
+  private keep(
+    tile: SourceTile,
+    options: { readonly device: Device; readonly index: TileIndex },
+    ran: {
+      readonly inputs: TileInputs;
+      readonly pipeline: Pipeline;
+      readonly color: Color;
+      readonly shown: number;
+    },
+  ): TileRecord {
+    const { device, index } = options;
     const { width, height } = tile;
-    const inputs = this.upload(tile);
-    const shown = this.generation;
-    let color: Color;
-    try {
-      color = await this.run(inputs);
-      signal?.throwIfAborted();
-      this.throwIfDestroyed();
-    } catch (error) {
-      this.free(inputs);
-      throw error;
-    }
-
-    // A new shader came during the run. The tile never shows the colors of the
-    // old one, so it runs again.
-    if (pipeline !== this.program.pipeline) {
-      this.free(inputs);
-      return this.loadTile(tile, options);
-    }
-
+    const { inputs, pipeline, color, shown } = ran;
     const textures = createColorTextures(
       device,
       width,
@@ -354,11 +385,6 @@ export class TileRunner {
       released: false,
     };
     this.records.add(record);
-
-    // A parameter that changed while the tile loaded needs one more run.
-    if (record.shown !== this.generation) {
-      this.startPasses();
-    }
     return record;
   }
 
@@ -388,9 +414,9 @@ export class TileRunner {
       return;
     }
 
-    // A new shader reads an array that the page lacks. deck.gl counts the bytes of
-    // the tile after this call, so the tile must be empty now.
-    if (record.shown !== this.generation && this.waitsForDeck(record)) {
+    // The map changed since the tile ran. deck.gl counts the bytes of the tile
+    // after this call, so the tile must be empty now.
+    if (record.shown !== this.drawn) {
       this.release(record);
       tile.content = null;
       tile.setNeedsReload();
@@ -608,16 +634,57 @@ export class TileRunner {
         (record) => record.shown !== generation && !this.waitsForDeck(record),
       );
       if (stale.length === 0 || this.state !== "running") {
+        // No tile on the map is older than the newest generation.
+        if (this.state === "running") {
+          this.drawn = generation;
+        }
         this.passing = false;
+        this.endPass();
         return;
       }
 
       try {
         await this.pass(stale, generation);
       } catch (error) {
+        // The map cannot show the new colors, and the old ones are not valid.
+        if (this.state === "running") {
+          this.commit([], generation);
+        }
         this.passing = false;
+        this.endPass();
         this.owner.onPassError(error);
         return;
+      }
+    }
+  }
+
+  /** Wait until the pass that runs now ends. */
+  private passEnd(): Promise<void> {
+    return new Promise((resolve) => this.passWaiters.push(resolve));
+  }
+
+  /** Continue each load that waits for the end of a pass. */
+  private endPass(): void {
+    for (const resolve of this.passWaiters.splice(0)) {
+      resolve();
+    }
+  }
+
+  /**
+   * Show the results of a pass, in one step: write the new colors, and empty
+   * each other tile that has older ones.
+   */
+  private commit(
+    results: readonly { readonly run: TileRun; readonly color: Color }[],
+    generation: number,
+  ): void {
+    this.drawn = generation;
+    for (const { run, color } of results) {
+      this.show(run, { color, generation });
+    }
+    for (const record of [...this.records]) {
+      if (record.shown !== generation) {
+        this.empty(record);
       }
     }
   }
@@ -635,15 +702,13 @@ export class TileRunner {
   }
 
   /**
-   * Run the program on the tiles of `stale` with the values of `generation`. In
-   * one step, write the colors into the textures of the tiles, and empty each
-   * tile with no run.
+   * Run the program on the tiles of `stale` with the values of `generation`, and
+   * show the results in one step.
    */
   private async pass(
     stale: readonly TileRecord[],
     generation: number,
   ): Promise<void> {
-    const { pipeline } = this.program;
     const runs: TileRun[] = [];
     const outputs: TileOutput[] = [];
     let committed = false;
@@ -655,16 +720,10 @@ export class TileRunner {
 
       const colors = await this.readBack(outputs);
       committed = true;
-      runs.forEach((run, position) => {
-        this.show(run, { color: colors[position], pipeline, generation });
-      });
-
-      const ran = new Set(runs.map(({ record }) => record));
-      for (const record of stale) {
-        if (!ran.has(record)) {
-          this.empty(record);
-        }
-      }
+      this.commit(
+        runs.map((run, position) => ({ run, color: colors[position] })),
+        generation,
+      );
     } finally {
       for (const output of outputs) {
         output.destroy();
@@ -681,6 +740,7 @@ export class TileRunner {
     }
 
     this.counters.passes += 1;
+    this.endPass();
     this.owner.onPass();
   }
 
@@ -731,7 +791,13 @@ export class TileRunner {
    */
   private runOf(record: TileRecord): TileRun | null {
     if (sameShaderInputs(record.pipeline, this.program.pipeline)) {
-      return { record, inputs: record.inputs, uploadedBytes: null };
+      const { inputs } = record;
+      return {
+        record,
+        inputs,
+        pipeline: this.program.pipeline,
+        uploadedBytes: null,
+      };
     }
 
     const tile = this.owner.arraysOf(record.index, this.inputNames);
@@ -742,6 +808,7 @@ export class TileRunner {
     return {
       record,
       inputs: this.upload(tile),
+      pipeline: this.program.pipeline,
       uploadedBytes: inputByteLength(tile),
     };
   }
@@ -751,12 +818,8 @@ export class TileRunner {
    * longer reads.
    */
   private show(
-    { record, inputs, uploadedBytes }: TileRun,
-    shown: {
-      readonly color: Color;
-      readonly pipeline: Pipeline;
-      readonly generation: number;
-    },
+    { record, inputs, pipeline, uploadedBytes }: TileRun,
+    shown: { readonly color: Color; readonly generation: number },
   ): void {
     // deck.gl can drop a tile while its run is on the GPU.
     if (record.released) {
@@ -774,7 +837,7 @@ export class TileRunner {
 
     this.free(record.inputs);
     record.inputs = inputs;
-    record.pipeline = shown.pipeline;
+    record.pipeline = pipeline;
     const byteLength =
       record.width * record.height * TEXTURE_BYTES + uploadedBytes;
     if (record.tile !== null) {

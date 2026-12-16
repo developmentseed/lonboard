@@ -440,47 +440,77 @@ def test_the_arrays_of_a_load_that_aborts_are_freed(page_session, tmp_path):
 
 
 @pytest.mark.usefixtures("solara_test")
-def test_a_tile_that_loads_during_a_change_gets_the_new_value(page_session, tmp_path):
+def test_a_tile_that_loads_during_a_change_appears_with_the_colors_of_the_map(
+    page_session,
+    tmp_path,
+):
     path = write_geotiff(tmp_path / "gradient.tif", gradient(3, 256, np.uint8))
     threshold = rx.param(100.0)
     layer = threshold_layer(open_source(path), threshold)
-    slot = slot_of(layer, threshold)
     show(page_session, layer)
     assert wait_for_tiles(page_session, layer) > 0
 
-    # The runner keeps no tile, so the change runs no pass. Then one task of the page
-    # starts the load of a tile of 4 by 4 pixels, which runs with the value 100, and
-    # changes the value. The tile must get one more run when it has loaded.
-    shown = page_session.evaluate(
+    # The map must not be a mix of old and new colors. So a tile of 4 by 4 pixels
+    # that ran with a new value waits for the pass of the other tiles, and one that
+    # ran with an old value runs again.
+    result = page_session.evaluate(
         """async ([id, slot]) => {
           const runner = window.__lonboardTileRunners.get(id);
-          for (const record of [...runner.records]) {
-            runner.release(record);
-          }
           const [input] = runner.program.pipeline.inputs;
           const data = new Uint8Array(4 * 4 * 3);
-          const tile = {
-            width: 4,
-            height: 4,
-            arrays: new Map([[input.name, { data, axes: input.axes }]]),
-            masks: new Map(),
+          const load = () =>
+            runner.loadTile(
+              {
+                width: 4,
+                height: 4,
+                arrays: new Map([[input.name, { data, axes: input.axes }]]),
+                masks: new Map(),
+              },
+              { device: window.__deck.device, index: { x: 0, y: 0, z: 0 } },
+            );
+          const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+          // Hold the end of each call of a method of the runner.
+          const hold = (name) => {
+            const method = runner[name].bind(runner);
+            let open;
+            const gate = new Promise((resolve) => { open = resolve; });
+            runner[name] = async (...args) => {
+              const result = await method(...args);
+              await gate;
+              return result;
+            };
+            return () => { delete runner[name]; open(); };
           };
-          const device = window.__deck.device;
-          const index = { x: 0, y: 0, z: 0 };
-          const loading = runner.loadTile(tile, { device, index });
-          runner.setParameter(slot, 180);
-          window.__loadedRecord = await loading;
-          return window.__loadedRecord.shown === runner.generation;
-        }""",
-        [layer.model_id, slot],
-    )
-    assert shown is False
-    wait_for_passes(page_session, layer, 1)
+          const oneGeneration = () =>
+            new Set([...runner.records].map((record) => record.shown)).size === 1;
 
-    assert page_session.evaluate(
-        "(id) => window.__loadedRecord.shown === window.__lonboardTileRunners.get(id).generation",
-        layer.model_id,
+          // The tile runs with the new value before the pass of the others ends.
+          const endPass = hold("readBack");
+          runner.setParameter(slot, 180);
+          let loaded = false;
+          const early = load().then(() => { loaded = true; });
+          await sleep(500);
+          const waits = !loaded;
+          endPass();
+          await early;
+          const afterEarly = oneGeneration();
+
+          // The tile runs with the old value, and the others change meanwhile.
+          const endRun = hold("run");
+          const late = load();
+          const { passes } = runner.counters;
+          runner.setParameter(slot, 120);
+          while (runner.counters.passes === passes) {
+            await sleep(20);
+          }
+          endRun();
+          await late;
+          return { waits, afterEarly, afterLate: oneGeneration() };
+        }""",
+        [layer.model_id, slot_of(layer, threshold)],
     )
+
+    assert result == {"waits": True, "afterEarly": True, "afterLate": True}
 
 
 @pytest.mark.usefixtures("solara_test")
