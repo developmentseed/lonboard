@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import subprocess
 import sys
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, TypeVar
 
 import numpy as np
 import pytest
@@ -25,6 +25,9 @@ from tests.test_raster_source import reply_of_first_tile
 
 if TYPE_CHECKING:
     from lonboard.raster._source._base import TileArrays
+
+TileT = TypeVar("TileT", "xr.DataArray", "xr.Dataset")
+"""The tile of a callback of a source: a DataArray or a Dataset."""
 
 
 def global_da(dtype: str = "f4", **attrs: Any) -> xr.DataArray:
@@ -52,18 +55,26 @@ def band_da() -> xr.DataArray:
     )
 
 
-def fetch(source: XarraySource, x: int, y: int, z: int) -> xr.DataArray:
+def fetch(source: XarraySource[TileT], x: int, y: int, z: int) -> TileT:
+    """Return the tile of a callback at column `x` and row `y` of the level `z`."""
     return asyncio.run(source._fetch_tile(x, y, z))
 
 
-def input_of(source: XarraySource) -> Input:
-    """Return the one input of the source, as a program reads it."""
-    [image] = source._inputs().values()
+def input_of(source: XarraySource[Any], name: str | None = None) -> Input:
+    """Return the input of the variable `name` of the source, or of its one array, as a program reads it."""
+    [input_name] = [
+        input_name
+        for input_name, array in source._arrays.items()
+        if name is None or array.key == name
+    ]
+    image = source._input(input_name)
+    assert image is not None
     return image
 
 
-def first_tile_arrays(source: XarraySource) -> TileArrays:
-    return source._tile_arrays(fetch(source, 0, 0, 0))
+def first_tile_arrays(source: XarraySource[Any], name: str | None = None) -> TileArrays:
+    """Return the arrays of the first tile of an expression of the variable `name`, or of the one array."""
+    return asyncio.run(source._fetch_arrays(0, 0, 0, [input_of(source, name).name]))
 
 
 def render_tile_as_its_shape(tile: xr.DataArray) -> EncodedImage:
@@ -72,10 +83,10 @@ def render_tile_as_its_shape(tile: xr.DataArray) -> EncodedImage:
     return EncodedImage(data=shape, media_type="image/png")
 
 
-def gray(source: XarraySource) -> rx.Color:
-    """Return the array of a source of `(y, x)` as a gray color."""
-    plane = source.to_expr().astype("uint32")
-    return rx.rgb(plane, plane, plane)
+def gray(plane: rx.Expr) -> rx.Color:
+    """Return a plane of `(y, x)` as a gray color."""
+    value = plane.astype("uint32")
+    return rx.rgb(value, value, value)
 
 
 # The grid
@@ -133,14 +144,9 @@ def test_a_transform_disables_the_roll():
     assert fetch(source, 0, 0, 0).values[0, :3].tolist() == [0, 1, 2]
 
 
-def test_a_value_that_is_not_a_data_array_is_refused():
-    with pytest.raises(TypeError, match="DataArray"):
-        XarraySource(np.zeros((2, 2)))  # type: ignore[arg-type]
-
-
-def test_a_dataset_is_refused_with_how_to_select_a_variable():
-    with pytest.raises(TypeError, match=r"ds\['name'\]"):
-        XarraySource(global_da().to_dataset(name="v"))  # type: ignore[arg-type]
+def test_a_value_that_is_not_a_dataset_or_a_data_array_is_refused():
+    with pytest.raises(TypeError, match="Dataset or DataArray"):
+        XarraySource(np.zeros((2, 2)))  # type: ignore[call-overload]
 
 
 def test_a_dim_other_than_band_is_refused_with_how_to_select_it():
@@ -184,7 +190,7 @@ def test_an_array_of_one_level_has_a_default_min_zoom_for_its_small_pixels():
 def test_a_min_zoom_of_the_caller_replaces_the_default():
     source = XarraySource(global_da())
 
-    assert RasterLayer(source, render=gray(source), min_zoom=4).min_zoom == 4
+    assert RasterLayer(source, render=gray(source.to_expr()), min_zoom=4).min_zoom == 4
 
 
 # The input of an expression
@@ -225,7 +231,7 @@ def test_a_source_of_bands_unpacks_into_its_bands():
 def test_the_arrays_of_a_tile_have_the_data_type_of_the_input(dtype, storage_type):
     source = XarraySource(global_da(dtype))
     tile = fetch(source, 0, 0, 0)
-    [array] = source._tile_arrays(tile).arrays
+    [array] = first_tile_arrays(source).arrays
 
     assert (input_of(source).dtype, array.data.dtype, array.axes) == (
         storage_type,
@@ -370,9 +376,9 @@ def test_the_fill_value_of_a_zarr_array_is_not_a_nodata_value():
 
 def test_a_layer_of_a_color_replies_with_the_arrays_of_a_tile():
     source = XarraySource(global_da("uint8"))
-    layer = RasterLayer(source, render=gray(source))
+    layer = RasterLayer(source, render=gray(source.to_expr()))
 
-    response, buffers, tile = reply_of_first_tile(layer)
+    response, buffers, _ = reply_of_first_tile(layer)
     assert response == {
         "type": "arrays",
         "width": 360,
@@ -382,7 +388,10 @@ def test_a_layer_of_a_color_replies_with_the_arrays_of_a_tile():
         ],
         "masks": [],
     }
-    np.testing.assert_array_equal(np.asarray(buffers[0]), tile.values.ravel())
+    np.testing.assert_array_equal(
+        np.asarray(buffers[0]),
+        global_da("uint8").values.ravel(),
+    )
 
 
 def test_a_layer_of_a_callback_replies_with_the_image_of_the_callback():
@@ -416,7 +425,7 @@ def test_a_source_with_no_xarray_says_how_to_install_it(monkeypatch):
     monkeypatch.setitem(sys.modules, "xarray", None)
 
     with pytest.raises(ImportError, match=r"pip install 'lonboard\[xarray\]'"):
-        XarraySource(np.zeros((2, 2)))  # type: ignore[arg-type]
+        XarraySource(np.zeros((2, 2)))  # type: ignore[call-overload]
 
 
 def test_lonboard_imports_with_no_xarray():
