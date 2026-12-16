@@ -6,7 +6,7 @@
 **Scope:** The data of the tiles of a `RasterLayer`, on the GPU, in the page, in the browser's disk storage, in the Python kernel and on Python's disk. Not in scope: a public API for caching, a change to the public API of deck.gl-raster, animation.
 **Amended:** 2026-12-16: the choices are decided. A sharded Zarr array is the work of the later `ZarrSource`. The page memory is written and measured. It needs a small change in Python, because only #1359 named the arrays of a tile request.
 
-**Amended:** 2026-12-16, in the review of #1431: a disk cache lives for one session only. So it needs no version of the data, and each source can have one. The first version has a disk cache, with a preliminary switch.
+**Amended:** 2026-12-16, in the review of #1431: a disk cache lives for one session only. So it needs no version of the data, and each source can have one. The first version has a disk cache, with a preliminary switch. The browser disk comes before the two levels of Python, because it can move to deck.gl-raster.
 
 ## The question
 
@@ -50,8 +50,8 @@ Kyle took the recommendation of each one "for now", and the review of #1431 chan
 - **The page is the level that matters, and it has no cache of arrays today.** Its only cache is the tile cache of deck.gl, which holds the arrays on the GPU in the form that one shader reads. A shader that reads other arrays drops everything.
 - **Keep each array in the memory of the page, by its name and its tile.** A new `render` then uploads the arrays that the page has, and asks Python only for those that it lacks. In #1359 the tile request names its arrays already, and the first PR brings that to `main`.
 - **Change the tiles in place.** deck.gl can empty one tile, load it again and show a coarser tile meanwhile. It needs no change in deck.gl or deck.gl-raster.
-- **Next, keep decoded chunks in the kernel.** Today, tiles that share a chunk each read it from the store.
-- **With it, let the kernel move chunks to the disk** when its memory is full, for the rest of the session. The disk storage of the browser can come later.
+- **Next, give the page a second level on the browser's disk,** in OPFS. The page memory and this level are the two that can move to deck.gl-raster.
+- **Then, keep decoded chunks in the kernel,** and move them to Python's disk when its memory is full. Today, tiles that share a chunk each read it from the store. These two levels are only for Lonboard.
 
 ## Today
 
@@ -83,9 +83,9 @@ With the page memory, on the same tree, the five changes make 2 requests in plac
 |---|---|---|---|---|---|
 | **GPU** | The arrays that the current shader reads, and the colors | The tile of a layer | The tile cache of deck.gl, as today | `max_cache_byte_size`, 256 MiB per layer | exists |
 | **Page memory** | Each array of a tile, as Python sent it, with its mask | Array name, `z`, `x`, `y` | The map, shared by its layers | 1 GiB per map | **first** |
-| **Browser disk** | The same arrays | Array, tile | The origin of the page | The quota of the browser | not yet |
-| **Kernel memory** | Each decoded chunk | Source, level, array, chunk | The kernel, shared by all maps | 1 GiB per kernel | **second** |
-| **Python disk** | The chunks that the kernel memory has no space for | The same key as in the kernel memory | A temporary directory of the kernel | To decide | with the kernel memory |
+| **Browser disk** | The same arrays | Session, array, tile | The origin of the page, shared by its maps | To decide, below the quota of the browser | **second** |
+| **Kernel memory** | Each decoded chunk | Source, level, array, chunk | The kernel, shared by all maps | 1 GiB per kernel | third |
+| **Python disk** | The chunks that the kernel memory has no space for | The same key as in the kernel memory | A temporary directory of the kernel | To decide | third, with the kernel memory |
 
 Each level evicts what was used least recently.
 
@@ -128,7 +128,12 @@ A later `ZarrSource` opens its own store, so it can keep the compressed bytes of
 
 ### Browser disk
 
-This level would be the second part of the page memory, in the origin private file system (OPFS), for one session too. I would build the Python disk first. It serves each map and each browser, and it saves the request to the store, which is the slow one. The browser disk saves the way from the kernel to the browser, so it helps when the kernel is on another computer.
+This level is the second part of the page memory, in the origin private file system (OPFS), for one session too. Kyle: "I'd suggest supporting the OPFS cache sooner than later. We really want to design this in a way that can be upstreamed to deck.gl-raster at some point."
+
+- **What it adds to the page memory:** it keeps more than 1 GiB, it survives a reload of the page, and the maps of one kernel share it. In Lonboard, it saves the way from the kernel to the browser. In deck.gl-raster, which has no kernel, it saves the request to the store.
+- **The key has an identifier of the session,** because the name of an array, such as `xarray-3/DEM`, is the same in two kernels. Lonboard makes a random one for each kernel. So a new kernel never finds old data, also if the old files are still there. In deck.gl-raster, the application gives this part of the key.
+- **A worker writes each array after its tile draws,** and not only when the memory is full. Otherwise a reload of the page finds nothing. The bundle of Lonboard starts the worker of maplibre from a string already, so there is a way to ship one.
+- **A tile asks the memory, then the disk, then Python.** Where the disk does not work, the page goes on without it and shows no error.
 
 **OPFS is private from other sites, and not from everything else.** I tested this in Chromium and in Firefox:
 
@@ -143,7 +148,7 @@ So each extension of JupyterLab and the JavaScript of each notebook of the serve
 It has these limits:
 
 - **It can disappear.** Storage is "best-effort" at first, and the browser [should clear it under storage pressure](https://storage.spec.whatwg.org/#storage-pressure).
-- **The browser does not end it with the session.** The page must delete the files of old sessions at its next start.
+- **The browser does not end it with the session.** The page must delete the files of old sessions at a later start, and not those of another notebook that is open now.
 - **It belongs to one origin,** and the port is part of an origin. Jupyter on another port starts with an empty cache.
 - **Some pages have none.** A page with an opaque origin, such as a sandboxed frame, [gets no storage](https://storage.spec.whatwg.org/#obtain-a-storage-key).
 - **The fast file API works [only in a dedicated worker](https://fs.spec.whatwg.org/#api-filesystemfilehandle-createsyncaccesshandle),** so this needs a worker in the bundle of Lonboard.
@@ -152,7 +157,7 @@ The Cache API is no shortcut for deck.gl-raster either: [`put` refuses a respons
 
 ## What each action costs
 
-This is with page memory and kernel memory in place. "Run" is the shader and its colors back from the GPU: 33 ms for 16 tiles of 512 px.
+This is with page memory and kernel memory in place, and with no disk cache. With the browser disk, a reload of the page also needs no data from the kernel. "Run" is the shader and its colors back from the GPU: 33 ms for 16 tiles of 512 px.
 
 | Action | GPU | Page memory | Kernel memory | Store |
 |---|---|---|---|---|
@@ -217,7 +222,7 @@ Everything above works with the public API of deck.gl-raster 0.10. The design of
 | Free them | `releaseTileResources` |
 | The page memory, by the name of the array | The cache on the source, instead of on the layer |
 
-The cache of the page is a module of its own, `src/tile-cache/`. It imports no widget, no deck.gl and no raster-expr: it takes a function that loads the missing arrays. That module is the part that moves.
+The cache of the page is a module of its own, `src/tile-cache/`. It imports no widget, no deck.gl and no raster-expr. The browser disk goes into the same module, behind the same two steps: get an array by its key, and keep one. That module is the part that moves. The kernel memory and the Python disk stay in Lonboard.
 
 Two things need a better form upstream than Lonboard can give them:
 
@@ -230,8 +235,9 @@ Two things need a better form upstream than Lonboard can give them:
 2. **The page memory, and the change in place.** #1359 goes on top of it.
    - A reply with a mask and more than one array is an error for now, because the message does not say which array a mask belongs to. No source sends one yet.
 3. **Only visible tiles run** for a change of a parameter.
-4. **The kernel memory,** with one read for each chunk.
-5. **The Python disk,** with its preliminary switch.
+4. **The browser disk,** in OPFS, with the preliminary switch.
+5. **The kernel memory,** with one read for each chunk.
+6. **The Python disk,** with the same switch.
 
 **After step 2, #1359 can merge.** This is the time from the new value of `render` in Python until each of 16 tiles of 512 px shows it. The data is in the memory of Python, so a store on a network adds its own time to each request:
 
@@ -243,7 +249,6 @@ Two things need a better form upstream than Lonboard can give them:
 
 ## What I would not build yet
 
-- **The browser disk,** until the Python disk exists and the way from the kernel to the browser is the slow part.
 - **Data that stays on disk between sessions** (choice 1).
 - **Loading arrays before an expression reads them.** It costs network and memory for data that a user may not draw.
 - **A coarse tile that is loaded only as a placeholder** ([deck.gl-raster#748](https://github.com/developmentseed/deck.gl-raster/issues/748)). It belongs upstream.
