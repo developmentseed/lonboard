@@ -40,6 +40,23 @@ export interface ArraysReply {
   readonly masks: readonly MaskDescription[];
 }
 
+/**
+ * One array of a tile with the masks of its input, as the page keeps it in
+ * memory. It is the array of a message of Python, with no copy.
+ */
+export interface PageArray {
+  /** The width of the tile in pixels. */
+  readonly width: number;
+  /** The height of the tile in pixels. */
+  readonly height: number;
+  /** The array with its axes. */
+  readonly array: ArrayWithAxes;
+  /** Each mask of the input that reads the array, by its name. */
+  readonly masks: ReadonlyMap<string, Uint8Array>;
+  /** The bytes of the array and of its masks. */
+  readonly byteLength: number;
+}
+
 /** The typed array of each data type. */
 const TYPED_ARRAYS = {
   int8: Int8Array,
@@ -82,6 +99,56 @@ export function decodeTileArrays(
     masks.set(name, new Uint8Array(buffer, byteOffset, byteLength));
   }
   return { width: reply.width, height: reply.height, arrays, masks };
+}
+
+/**
+ * Return each array of a tile by its name, as the page keeps it.
+ *
+ * A reply does not say which array a mask belongs to. So a tile with a mask and
+ * more than one array is an error, and no source sends one yet.
+ */
+export function splitTileArrays(tile: SourceTile): Map<string, PageArray> {
+  const { width, height, masks } = tile;
+  if (masks.size > 0 && tile.arrays.size > 1) {
+    throw new Error(
+      `The reply has ${tile.arrays.size} arrays and ${masks.size} masks, and it does not say which array has which mask`,
+    );
+  }
+
+  let maskBytes = 0;
+  for (const mask of masks.values()) {
+    maskBytes += mask.byteLength;
+  }
+
+  const arrays = new Map<string, PageArray>();
+  for (const [name, array] of tile.arrays) {
+    const byteLength = array.data.byteLength + maskBytes;
+    arrays.set(name, { width, height, array, masks, byteLength });
+  }
+  return arrays;
+}
+
+/**
+ * Return the tile of some of its arrays, which {@link splitTileArrays} gave, or
+ * `null` for no array.
+ */
+export function joinTileArrays(
+  parts: ReadonlyMap<string, PageArray>,
+): SourceTile | null {
+  const [first] = parts.values();
+  if (first === undefined) {
+    return null;
+  }
+
+  const arrays = new Map<string, ArrayWithAxes>();
+  const masks = new Map<string, Uint8Array>();
+  for (const [name, part] of parts) {
+    arrays.set(name, part.array);
+    for (const [maskName, mask] of part.masks) {
+      masks.set(maskName, mask);
+    }
+  }
+  return { width: first.width, height: first.height, arrays, masks };
 }
 
 /** Return the elements of a buffer as the typed array of `dtype`. */

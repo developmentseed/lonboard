@@ -444,9 +444,14 @@ def test_tiles_of_an_expression_are_not_fetched_again_on_rerender(
     ],
     ids=["count", "bytes"],
 )
-def test_a_tile_that_the_map_drops_frees_its_textures(page_session, tmp_path, limit):
+def test_a_tile_that_the_map_drops_frees_its_textures_and_comes_back_with_no_request(
+    page_session,
+    tmp_path,
+    limit,
+):
     path = write_geotiff(tmp_path / "gradient.tif", gradient(3, 256, np.uint8))
     layer = true_color_layer(open_source(path), **limit)
+    requests = count_requests(layer)
     m, _ = show(page_session, layer)
     # At zoom 7, the map shows the 16 tiles of the finest level.
     assert wait_for_tiles(page_session, layer) == 16
@@ -460,6 +465,13 @@ def test_a_tile_that_the_map_drops_frees_its_textures(page_session, tmp_path, li
     page_session.wait_for_timeout(3000)
 
     assert page_session.evaluate(TILE_COUNT, layer.model_id) <= 5
+
+    # The memory of the page has the arrays of the tiles that the map dropped.
+    requested = len(requests)
+    m.set_view_state(zoom=7)
+    page_session.wait_for_timeout(1000)
+    assert wait_for_tiles(page_session, layer) >= 16
+    assert len(requests) == requested
 
 
 @pytest.mark.usefixtures("solara_test")

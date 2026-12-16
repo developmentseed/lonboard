@@ -57,6 +57,12 @@ export function writeColorTextures(
   write(textures.valid, color.valid, TEXTURE_BYTES_PER_PIXEL.r8unorm);
 }
 
+/** Make each pixel of the two textures not valid, so that a tile draws nothing. */
+export function clearColorTextures({ valid }: ColorTextures): void {
+  const pixels = new Uint8Array(valid.width * valid.height);
+  write(valid, pixels, TEXTURE_BYTES_PER_PIXEL.r8unorm);
+}
+
 /** Destroy the two textures. */
 export function destroyColorTextures(textures: ColorTextures): void {
   textures.color.destroy();
