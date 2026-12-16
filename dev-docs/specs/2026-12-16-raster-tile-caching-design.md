@@ -173,12 +173,12 @@ With the Python disk of a `ZarrSource`, a second map, a reload of the page and a
 
 The compile of a shader took 0.3 to 23 ms, and 147 ms for the first one after the browser started.
 
-**One cost here is not a cache miss.** A parameter runs the shader on each tile that deck.gl keeps, also on hidden ones. With one `float32` array, 256 MiB holds about 113 tiles of 512 px, so after a long pan a step of a slider does about 7 times the work of 16 visible tiles. So a change runs only the visible tiles and empties the hidden ones. A hidden tile runs when it comes back, on its arrays in the page memory.
+**The shader runs only on visible tiles.** This is in #1434. Before it, a change of a parameter ran the shader on each tile that deck.gl keeps, also on hidden ones. With one `float32` array, 256 MiB holds about 113 tiles of 512 px, so after a long pan a step of a slider did about 7 times the work of 16 visible tiles. Now a change empties the hidden tiles, and a hidden tile runs when it comes back, on its arrays in the page memory. One kind of hidden tile still runs: a coarser tile that the same change makes visible, in the place of a tile that waits for an array.
 
 ## How a new `render` works in the page
 
 1. Compile the new shader. A newer `render` replaces this one, as today.
-2. Take the tiles in view, and their coarser ancestors. Where the page memory has each array, upload the arrays and run the shader.
+2. Take the visible tiles, and for each one that lacks an array, its coarser ancestors. Where the page memory has each array, upload the arrays and run the shader.
 3. In one step, show the new colors and empty each other tile that the layer keeps. An empty tile frees its memory on the GPU.
 4. deck.gl loads the empty tiles in view again. It draws a coarser tile that has the new colors, or nothing.
 5. For each of those tiles, the page asks Python for the missing arrays only.
