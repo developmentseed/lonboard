@@ -55,7 +55,10 @@ class TileIndex:
 
 @dataclass(frozen=True)
 class ImageRequest:
-    """The page asks for the image of a tile, which a callback renders."""
+    """The page asks for the image of a tile, which a callback renders.
+
+    The page sends this for a layer with no shader: its `_shader` is `None`.
+    """
 
     id: str
     """The identifier of the request, which its reply has too."""
@@ -66,7 +69,10 @@ class ImageRequest:
 
 @dataclass(frozen=True)
 class ArraysRequest:
-    """The page asks for arrays of a tile, which its shader reads."""
+    """The page asks for arrays of a tile, which its shader reads.
+
+    The page sends this for a layer of an expression: its `_shader` has the shader.
+    """
 
     id: str
     """The identifier of the request, which its reply has too."""
