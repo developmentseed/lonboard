@@ -32,13 +32,14 @@ Kyle took the recommendation of each one "for now", and the review of #1431 chan
    - *Decided:* yes, with a preliminary API, "so that we can start with a disk cache supported. We'll just specify that it isn't a public API and could change".
    - *Open:* the form and the default. I recommend one switch for the whole kernel in `lonboard.experimental`, because the sources share one cache, and on by default, because the files go at the end of the session.
 3. **Which sources get a Python disk cache?**
-   - *Recommended:* each source that reads from a network, also an `XarraySource`. The cache belongs to the source object, so it needs no URL of the store.
-   - *Before the review:* only a source that opens its store itself, because a cache between sessions needs a name for the data that is the same tomorrow.
+   - *Decided:* each source that reads from a network, also an `XarraySource`. Kyle's words: "We already have key-values for a source. Like when a given chunk is fetched through Python, we could cache that." The cache belongs to the source object, so it needs no store and no URL.
 4. **How much memory?**
    - *Recommended:* 1 GiB of arrays for each map in the page, and 1 GiB of chunks for each kernel. The GPU keeps the limit that it has: the trait `max_cache_byte_size`, 256 MiB for each layer.
    - *Alternative:* less, such as 512 MiB each, for small laptops and shared hubs. On a computer whose GPU uses the main memory, an array on the GPU and in the page takes that memory two times.
 5. **Is a source that is made again new data?** This happens when a user runs a cell with `XarraySource(ds)` again.
    - *Recommended:* yes. Nothing is reused, so to run the cell again is also the way to refresh the data. The docs then advise one cell for the source and another for `render`.
+   - *The cost:* a new source reads only metadata, but the old expressions and the old layer read the old source. So the user makes the expressions and the layer again too, and opens the `Dataset` again if its shape changed. Kyle: "maybe that's too heavy-handed".
+   - *Possible later:* a preliminary method that drops the data of a source, in the kernel and in the page, and keeps the source, its expressions and its layers. It can be added with no break, when a user needs it.
    - *Alternative:* reuse the data when the arrays of the `Dataset` are the same objects. This works for `ds["air"]`. It does not work for `ds.isel(time=0)["air"]`, which is a new object at each call.
 6. **What does the map show while the page computes new colors?** This takes about 0.1 s when the page has the arrays.
    - *Recommended:* the complete old picture, and then the whole map changes in one step: a tile shows its new colors, or goes blank if it lacks an array. If the browser refuses the new shader, the map goes blank and shows the error. Today it keeps the old colors, which breaks the rule.
