@@ -34,7 +34,7 @@ Kyle took the recommendation of each one "for now", and the review of #1431 chan
 3. **Which sources get a Python disk cache?**
    - *Decided:* each source that reads from a network, also an `XarraySource`. Kyle's words: "We already have key-values for a source. Like when a given chunk is fetched through Python, we could cache that." The cache belongs to the source object, so it needs no store and no URL.
 4. **How much memory?**
-   - *Recommended:* 1 GiB of arrays for each map in the page, and 1 GiB of chunks for each kernel. The GPU keeps the limit that it has: the trait `max_cache_byte_size`, 256 MiB for each layer.
+   - *Decided:* 1 GiB for each cache, "as long as it gets cleaned up when the session ends": the arrays of each map in the page, the files of the browser disk, the chunks of each kernel, and the files of each kernel. The GPU keeps the limit that it has: the trait `max_cache_byte_size`, 256 MiB for each layer.
    - *Alternative:* less, such as 512 MiB each, for small laptops and shared hubs. On a computer whose GPU uses the main memory, an array on the GPU and in the page takes that memory two times.
 5. **Is a source that is made again new data?** This happens when a user runs a cell with `XarraySource(ds)` again.
    - *Recommended:* yes. Nothing is reused, so to run the cell again is also the way to refresh the data. The docs then advise one cell for the source and another for `render`.
@@ -83,9 +83,9 @@ With the page memory, on the same tree, the five changes make 2 requests in plac
 |---|---|---|---|---|---|
 | **GPU** | The arrays that the current shader reads, and the colors | The tile of a layer | The tile cache of deck.gl, as today | `max_cache_byte_size`, 256 MiB per layer | exists |
 | **Page memory** | Each array of a tile, as Python sent it, with its mask | Array name, `z`, `x`, `y` | The map, shared by its layers | 1 GiB per map | **first** |
-| **Browser disk** | The same arrays | Session, array, tile | The origin of the page, shared by its maps | To decide, below the quota of the browser | **second** |
+| **Browser disk** | The same arrays | Session, array, tile | The origin of the page, shared by its maps | 1 GiB, below the quota of the browser | **second** |
 | **Kernel memory** | Each decoded chunk | Source, level, array, chunk | The kernel, shared by all maps | 1 GiB per kernel | third |
-| **Python disk** | The chunks that the kernel memory has no space for | The same key as in the kernel memory | A temporary directory of the kernel | To decide | third, with the kernel memory |
+| **Python disk** | The chunks that the kernel memory has no space for | The same key as in the kernel memory | A temporary directory of the kernel | 1 GiB | third, with the kernel memory |
 
 Each level evicts what was used least recently.
 
@@ -148,7 +148,10 @@ So each extension of JupyterLab and the JavaScript of each notebook of the serve
 It has these limits:
 
 - **It can disappear.** Storage is "best-effort" at first, and the browser [should clear it under storage pressure](https://storage.spec.whatwg.org/#storage-pressure).
-- **The browser does not end it with the session.** The page must delete the files of old sessions at a later start, and not those of another notebook that is open now.
+- **The browser does not delete the files at the end of a session.** They were still there after I closed the browser and opened it again. So Lonboard deletes them itself:
+  - Each page holds a [lock](https://w3c.github.io/web-locks/) for its session. The browser frees the lock when the page closes.
+  - When a map starts, the page deletes the files of each session with no lock. The files of another notebook that is open stay. I tested both in Chromium and in Firefox.
+  - The files of the last session stay until the next map on that server starts, or until the browser needs the space or the user clears the data of the site. That is 1 GiB at most for one server address. No later session reads them, because the key has the session.
 - **It belongs to one origin,** and the port is part of an origin. Jupyter on another port starts with an empty cache.
 - **Some pages have none.** A page with an opaque origin, such as a sandboxed frame, [gets no storage](https://storage.spec.whatwg.org/#obtain-a-storage-key).
 - **The fast file API works [only in a dedicated worker](https://fs.spec.whatwg.org/#api-filesystemfilehandle-createsyncaccesshandle),** so this needs a worker in the bundle of Lonboard.
