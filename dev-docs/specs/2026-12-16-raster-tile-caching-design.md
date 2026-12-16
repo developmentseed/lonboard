@@ -150,6 +150,7 @@ It has these limits:
 - **It can disappear.** Storage is "best-effort" at first, and the browser [should clear it under storage pressure](https://storage.spec.whatwg.org/#storage-pressure). It then clears all the storage of the origin, and not only the files of Lonboard. So Lonboard keeps its limit, and it writes nothing more when the browser says that the quota is full.
 - **The browser does not delete the files at the end of a session.** They were still there after I closed the browser and opened it again. So Lonboard deletes them itself:
   - Each page holds a [lock](https://w3c.github.io/web-locks/) for its session. The browser frees the lock when the page closes.
+  - Each browser that has WebGPU has Web Locks and OPFS too, by the [compatibility data of MDN](https://github.com/mdn/browser-compat-data). If one of them is missing, the page uses no browser disk, and the page memory still works.
   - When a map starts, the page deletes the files of each session with no lock. The files of another notebook that is open stay. I tested both in Chromium and in Firefox.
   - The files of the last session stay until the next map on that server starts, or until the browser needs the space or the user clears the data of the site. That is 1 GiB at most for one server address. No later session reads them, because the key has the session. Kyle accepted this on 2026-12-16.
 - **It belongs to one origin,** and the port is part of an origin. Jupyter on another port starts with an empty cache.
