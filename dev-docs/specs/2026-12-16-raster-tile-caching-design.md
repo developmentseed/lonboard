@@ -30,7 +30,7 @@ Kyle took the recommendation of each one "for now", and the review of #1431 chan
    - *Not taken:* data that stays on disk between sessions, with a version that Lonboard checks, such as an Icechunk snapshot or an `ETag`.
 2. **Can a user turn the disk cache off?** It writes data, which can be private, to the disk.
    - *Decided:* yes, with a preliminary API, "so that we can start with a disk cache supported. We'll just specify that it isn't a public API and could change".
-   - *Open:* the form and the default. I recommend one switch for the whole kernel in `lonboard.experimental`, because the sources share one cache, and on by default, because the files go at the end of the session.
+   - *Decided:* one switch for the whole kernel, in `lonboard.experimental`, on by default. It covers the browser disk and the Python disk. Kyle's words, of this proposal: "Yes, I like the idea of having configs in `lonboard.experimental`". The limits of the caches can go there too, when a user needs to change one.
 3. **Which sources get a Python disk cache?**
    - *Decided:* each source that reads from a network, also an `XarraySource`. Kyle's words: "We already have key-values for a source. Like when a given chunk is fetched through Python, we could cache that." The cache belongs to the source object, so it needs no store and no URL.
 4. **How much memory?**
