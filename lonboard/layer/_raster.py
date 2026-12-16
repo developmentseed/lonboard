@@ -436,6 +436,7 @@ class RasterLayer(BaseLayer, Generic[T]):
         super().__init__(
             _tileset=source._tileset,
             _crs=source._tileset.crs,
+            _source_id=source._id,
             render=render,
             **kwargs,
         )  # type: ignore
@@ -835,6 +836,12 @@ class RasterLayer(BaseLayer, Generic[T]):
     gray = ((ndvi + 1.0) * 127.5).astype("uint32")
     layer.render = rx.rgb(gray, gray, gray)
     ```
+    """
+
+    _source_id = t.Unicode(allow_none=True, default_value=None)
+    """The identifier of the source of the layer, or `None` for a layer with no source.
+
+    The browser keeps the arrays of the tiles in its memory by this identifier.
     """
 
     _shader = t.Unicode(allow_none=True, default_value=None)

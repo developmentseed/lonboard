@@ -453,3 +453,19 @@ def test_a_request_for_an_array_that_the_source_does_not_give_is_an_error(tmp_pa
 
     assert 'The page asks for the array "other" of a tile' in response["error"]
     assert fetched == []
+
+
+def test_two_sources_of_one_file_have_two_identifiers(tmp_path):
+    path = write_geotiff(tmp_path / "gradient.tif", gradient(3, 64, np.uint8))
+    first, second = open_source(path), open_source(path)
+
+    assert first._id == first._id
+    assert first._id != second._id
+
+
+def test_a_layer_sends_the_identifier_of_its_source(tmp_path):
+    path = write_geotiff(tmp_path / "gradient.tif", gradient(3, 64, np.uint8))
+    source = open_source(path)
+    layer = RasterLayer(source, render=true_color(source))
+
+    assert layer.get_state()["_source_id"] == source._id

@@ -508,6 +508,26 @@ def test_the_page_asks_for_each_array_of_a_tile_one_time(page_session, tmp_path)
 
 
 @pytest.mark.usefixtures("solara_test")
+def test_two_sources_whose_arrays_have_one_name_draw_their_own_data(
+    page_session,
+    tmp_path,
+):
+    data = gradient(3, 256, np.uint8)
+    first = open_source(write_geotiff(tmp_path / "first.tif", data))
+    second = open_source(write_geotiff(tmp_path / "second.tif", 255 - data))
+    second._name = first._name
+    m, _ = show(page_session, RasterLayer(first, render=rx.rgb(*first)))
+    layer = RasterLayer(second, render=rx.rgb(*second))
+
+    # The page has the arrays of the first source when it draws the second one.
+    page_session.wait_for_timeout(3000)
+    m.add_layer(layer)
+
+    tiles = wait_for_tiles(page_session, layer)
+    assert check_colors(page_session, layer, second, true_color) == tiles
+
+
+@pytest.mark.usefixtures("solara_test")
 def test_a_tile_that_waits_for_an_array_shows_a_coarser_tile_of_the_new_expression(
     page_session,
     tmp_path,

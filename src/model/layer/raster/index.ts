@@ -53,8 +53,8 @@ const PAGE_ARRAY_BYTES = 2 ** 30;
 /**
  * The arrays of the tiles that Python sent, for a later shader that reads them,
  * or for a tile that comes back into view. Each map loads a copy of the bundle,
- * so the layers of one map share these arrays. The name of an array names its
- * source, so two layers of one source share its tiles.
+ * so the layers of one map share these arrays. The key of an array has the
+ * identifier of its source, so two layers of one source share its tiles.
  */
 const PAGE_ARRAYS = new TileArrayCache<PageArray>(PAGE_ARRAY_BYTES);
 
@@ -378,7 +378,7 @@ export class RasterModel extends BaseLayerModel {
     names: readonly string[],
     signal: AbortSignal | undefined,
   ): Promise<SourceTile | null> {
-    const held = heldArrays(index, names);
+    const held = this.heldArrays(index, names);
     const missing = names.filter((name) => !held.has(name));
     if (missing.length === 0) {
       return joinTileArrays(held);
@@ -408,10 +408,33 @@ export class RasterModel extends BaseLayerModel {
         throw new Error(`The tile has no array "${name}"`);
       }
 
-      PAGE_ARRAYS.set(name, index, array);
+      PAGE_ARRAYS.set(this.arrayKey(name), index, array);
       held.set(name, array);
     }
     return joinTileArrays(held);
+  }
+
+  /** Return the arrays of `names` of a tile that the page has in its memory. */
+  private heldArrays(
+    index: TileIndex,
+    names: readonly string[],
+  ): Map<string, PageArray> {
+    const held = new Map<string, PageArray>();
+    for (const name of names) {
+      const array = PAGE_ARRAYS.get(this.arrayKey(name), index);
+      if (array !== undefined) {
+        held.set(name, array);
+      }
+    }
+    return held;
+  }
+
+  /**
+   * Return the key of an array in the memory of the page. Two sources can give
+   * one name, so the key has the identifier of the source of this layer.
+   */
+  private arrayKey(name: string): string {
+    return `${this.model.get("_source_id")}/${name}`;
   }
 
   /** Return the runner of the shader on the tiles, and make it at the first call. */
@@ -608,7 +631,7 @@ export class RasterModel extends BaseLayerModel {
     const pipeline = await this.makePipeline(device, shader);
     const runner = TileRunner.create(device, pipeline, {
       arraysOf: (index, names) => {
-        const held = heldArrays(index, names);
+        const held = this.heldArrays(index, names);
         return held.size === names.length ? joinTileArrays(held) : null;
       },
       // A render of the layer draws the loaded tiles again, with the colors
@@ -840,21 +863,6 @@ export class RasterModel extends BaseLayerModel {
       () => undefined,
     );
   }
-}
-
-/** Return the arrays of `names` of a tile that the page has in its memory. */
-function heldArrays(
-  index: TileIndex,
-  names: readonly string[],
-): Map<string, PageArray> {
-  const held = new Map<string, PageArray>();
-  for (const name of names) {
-    const array = PAGE_ARRAYS.get(name, index);
-    if (array !== undefined) {
-      held.set(name, array);
-    }
-  }
-  return held;
 }
 
 /**

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
+from functools import cached_property
 from typing import (
     TYPE_CHECKING,
     Any,
@@ -11,6 +12,7 @@ from typing import (
     TypeVar,
     get_args,
 )
+from uuid import uuid4
 
 import numpy as np
 
@@ -116,6 +118,16 @@ class RasterSource(ABC, Generic[T]):
     tiles at each zoom. A source whose coarsest level has many small tiles gives a
     larger zoom, because a map zoomed out would ask for each tile of that level.
     """
+
+    # A cached property, so that a source which is made with `__new__` has one too.
+    @cached_property
+    def _id(self) -> str:
+        """A random identifier of this source, for the keys of its arrays in a cache.
+
+        The name of an array is not enough, because the names of a new kernel are
+        those of an old one.
+        """
+        return str(uuid4())
 
     @abstractmethod
     def to_expr(self) -> Expr:
