@@ -295,7 +295,6 @@ class XarraySource(RasterSource["xr.DataArray"]):
             width=tile.sizes[self._x_dim],
             height=tile.sizes[self._y_dim],
             arrays=(array,),
-            masks=(),
         )
 
     def _storage_type(self) -> StorageType:

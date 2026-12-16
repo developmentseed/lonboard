@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
-import type { ArraysReply } from "../model/layer/raster/arrays.js";
 import { decodeTileArrays } from "../model/layer/raster/arrays.js";
+import type { ArraysReply } from "../model/layer/raster/messages.js";
 
 /** A reply of one array of a 2 x 1 tile with two bands for each pixel. */
 function replyOf(dtype: ArraysReply["arrays"][number]["dtype"]): ArraysReply {
@@ -9,8 +9,7 @@ function replyOf(dtype: ArraysReply["arrays"][number]["dtype"]): ArraysReply {
     type: "arrays",
     width: 2,
     height: 1,
-    arrays: [{ name: "image", dtype, axes: ["y", "x", 2] }],
-    masks: [],
+    arrays: [{ name: "image", dtype, axes: ["y", "x", 2], mask: null }],
   };
 }
 
@@ -69,10 +68,14 @@ describe("decodeTileArrays", () => {
     expect(Array.from(image?.data ?? [])).toEqual(VALUES);
   });
 
-  it("gives each mask as a view of its buffer, after the arrays", () => {
+  it("gives each mask as a view of its buffer, after its array", () => {
     const image = new Uint8Array(VALUES).buffer;
     const mask = new Uint8Array([1, 0]).buffer;
-    const reply = { ...replyOf("uint8"), masks: [{ name: "mask" }] };
+    const [description] = replyOf("uint8").arrays;
+    const reply = {
+      ...replyOf("uint8"),
+      arrays: [{ ...description, mask: "mask" }],
+    };
 
     const tile = decodeTileArrays(reply, [
       new DataView(image),

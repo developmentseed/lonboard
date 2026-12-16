@@ -17,7 +17,6 @@ from typing import (
 )
 
 import ipywidgets
-import numpy as np
 from traitlets.traitlets import Dict, Instance, Int, observe
 
 import lonboard.traits as t
@@ -33,7 +32,20 @@ from lonboard.raster import (
     RasterSource,
 )
 from lonboard.raster._drawing import Callback, Expression
-from lonboard.raster._source import TileArrays
+from lonboard.raster._messages import (
+    ArraysReply,
+    ArraysRequest,
+    CancelRequest,
+    EmptyReply,
+    ErrorReply,
+    ImageReply,
+    ImageRequest,
+    PageError,
+    TileReply,
+    TileRequest,
+    encode_reply,
+    parse_message,
+)
 from lonboard.traits import ProjectionTrait, RasterRenderTrait, RasterTilesetTrait
 
 if TYPE_CHECKING:
@@ -42,7 +54,6 @@ if TYPE_CHECKING:
 
     from async_geotiff import GeoTIFF, Overview, Tile
     from async_pmtiles import PMTilesReader
-    from numpy.typing import NDArray
     from pyproj import CRS
     from raster_expr import Color, Parameter
     from raster_expr.client import Program
@@ -54,11 +65,6 @@ if TYPE_CHECKING:
     else:
         from typing_extensions import Buffer
 
-
-# These must be kept in sync with src/model/layer/raster/index.ts
-MSG_KIND = "raster-get-tile-data"
-MSG_KIND_CANCEL = f"{MSG_KIND}-cancel"
-MSG_KIND_ERROR = "raster-error"
 
 Tile_co = TypeVar("Tile_co", covariant=True)
 """Covariant generic type for type that FetchTile can return."""
@@ -106,184 +112,96 @@ class RenderTile(Protocol[Tile_contra]):
 def handle_anywidget_dispatch(
     widget: RasterLayer,
     msg: str | list | dict,
-    buffers: list[bytes],
-) -> None:
-    if not isinstance(msg, dict):
-        return
-
-    kind = msg.get("kind")
-
-    if kind == MSG_KIND_CANCEL:
-        task_id = msg.get("id")
-        if not isinstance(task_id, str):
-            return
-        task = widget._pending_tasks.pop(task_id, None)
-        if task is not None:
-            task.cancel()
-        return
-
-    # An error of the browser, such as a page with no WebGPU, which the map shows.
-    if kind == MSG_KIND_ERROR:
-        message = msg.get("message")
-        if isinstance(message, str):
-            # For an error that is a bug, the browser sends what a bug report needs
-            # from it, and the versions of the Python packages go before that.
-            report = msg.get("report")
-            if isinstance(report, str):
-                message = f"{message}\n\n{_versions()}\n{report}"
-
-            widget._error_output.append_stderr(message)
-        return
-
-    if kind != MSG_KIND:
-        return
-
-    # Schedule the async handler on the event loop
-    task_id = msg["id"]
-    task = asyncio.create_task(_handle_tile_request(widget, msg, buffers))
-    widget._pending_tasks[task_id] = task
-    task.add_done_callback(lambda _: widget._pending_tasks.pop(task_id, None))
-
-
-async def _handle_tile_request(
-    widget: RasterLayer,
-    msg: dict,
     buffers: list[bytes],  # noqa: ARG001
 ) -> None:
-    """Async handler for tile data requests from the frontend."""
-    output = widget._error_output
-    content = msg.get("msg", {})
-    tile = content.get("tile", {})
-    index = tile.get("index", {})
-    x = index.get("x")
-    y = index.get("y")
-    z = index.get("z")
-
+    """Handle a message of the page."""
     try:
-        if widget.debug:
-            output.append_stdout(f"Received tile request: {msg}")
+        message = parse_message(msg)
+    except ValueError as error:
+        # A bug of Lonboard, which the map shows.
+        widget._error_output.append_stderr(f"{error}\n")
+        return
 
-        if widget.debug:
-            output.append_stdout(f"Fetching tile at x={x}, y={y}, z={z}\n")
-
-        rendered: EncodedImage | TileArrays | None
-        match widget._drawing:
-            # An expression: the arrays of the tile that the shader of the page
-            # reads, and no other array of the source.
-            case Expression(source=source):
-                rendered = await source._fetch_arrays(x, y, z, _array_names(content))
-            # A callback: the image that it renders of the tile.
-            case Callback(render_tile=render_tile):
-                loaded_tile = await widget._fetch_tile(x=x, y=y, z=z)
-
-                # TODO: put rendering in thread pool?
-                with (
-                    redirect_stdout(output.open_stdout()),  # type: ignore
-                    redirect_stderr(output.open_stderr()),  # type: ignore
-                ):
-                    rendered = render_tile(loaded_tile)
-
-        if isinstance(rendered, TileArrays):
-            _send_tile_arrays(widget, msg["id"], rendered)
-            return
-
-        if rendered is None:
-            widget.send(
-                {
-                    "id": msg["id"],
-                    "kind": f"{MSG_KIND}-response",
-                    "response": {
-                        "type": "empty",
-                    },
-                },
+    match message:
+        # A request for a tile, which a task answers on the event loop.
+        case ImageRequest() | ArraysRequest() as request:
+            task = asyncio.create_task(_answer(widget, request))
+            widget._pending_tasks[request.id] = task
+            task.add_done_callback(
+                lambda _: widget._pending_tasks.pop(request.id, None),
             )
-            return
 
-        response_buffers = [rendered.data]
+        # The page does not need a tile any more.
+        case CancelRequest(id=request_id):
+            task = widget._pending_tasks.pop(request_id, None)
+            if task is not None:
+                task.cancel()
 
-        widget.send(
-            {
-                "id": msg["id"],
-                "kind": f"{MSG_KIND}-response",
-                "response": {
-                    "type": "encoded-image",
-                    "media_type": rendered.media_type,
-                },
-            },
-            response_buffers,
-        )
+        # An error of the page, such as a page with no WebGPU, which the map shows.
+        case PageError(message=text, report=report):
+            # For an error that is a bug, the page sends what a bug report needs from
+            # it, and the versions of the Python packages go before that.
+            if report is not None:
+                text = f"{text}\n\n{_versions()}\n{report}"
+
+            widget._error_output.append_stderr(text)
+
+        # A message of another part of Lonboard.
+        case None:
+            pass
+
+
+async def _answer(widget: RasterLayer, request: TileRequest) -> None:
+    """Send the reply to a request for a tile."""
+    output = widget._error_output
+    if widget.debug:
+        output.append_stdout(f"Received tile request: {request}\n")
+
+    reply: TileReply
+    try:
+        reply = await _reply_to(widget, request)
     except Exception:  # noqa: BLE001
-        error_msg = traceback.format_exc()
-        output.append_stderr(
-            f"Error handling tile request for input {tile}\n: {error_msg}\n",
-        )
+        error = traceback.format_exc()
+        output.append_stderr(f"Error handling tile request {request}\n: {error}\n")
+        reply = ErrorReply(error)
 
-        widget.send(
-            {
-                "id": msg["id"],
-                "kind": f"{MSG_KIND}-response",
-                "response": {"error": error_msg},
-            },
-        )
+    widget.send(*encode_reply(request.id, reply))
 
 
-def _array_names(content: dict[str, Any]) -> list[str]:
-    """Return the names of the arrays that a tile request of an expression asks for.
+async def _reply_to(widget: RasterLayer, request: TileRequest) -> TileReply:
+    """Return the reply to a request for a tile."""
+    x, y, z = request.index.x, request.index.y, request.index.z
+    match request, widget._drawing:
+        # The arrays of the tile that the shader of the page reads, and no other array
+        # of the source. The layer can draw another value of `render` by now.
+        case ArraysRequest(arrays=names), _:
+            source = widget._source
+            if source is None:
+                raise ValueError(
+                    "This layer has no source, and the page asks for arrays",
+                )
+            return ArraysReply(await source._fetch_arrays(x, y, z, names))
 
-    The page names the arrays that its shader reads, so the reply fits that shader,
-    also when `render` changes after the request.
-    """
-    names = content.get("arrays")
-    if not isinstance(names, list) or not all(isinstance(name, str) for name in names):
-        raise ValueError(
-            f"A tile request of an expression names the arrays that its shader reads, and this request has {names!r}",
-        )
+        # The image that the callback renders of the tile.
+        case ImageRequest(), Callback(render_tile=render_tile):
+            tile = await widget._fetch_tile(x=x, y=y, z=z)
 
-    return names
+            # TODO: put rendering in thread pool?
+            with (
+                redirect_stdout(widget._error_output.open_stdout()),  # type: ignore
+                redirect_stderr(widget._error_output.open_stderr()),  # type: ignore
+            ):
+                image = render_tile(tile)
+            return EmptyReply() if image is None else ImageReply(image)
 
-
-def _send_tile_arrays(widget: RasterLayer, msg_id: str, tile: TileArrays) -> None:
-    """Send the arrays of a tile, as the `arrays` variant of the reply.
-
-    The buffers are views of the bytes of the arrays, in the order of `arrays`, and
-    then of the bytes of the masks, in the order of `masks`.
-    """
-    widget.send(
-        {
-            "id": msg_id,
-            "kind": f"{MSG_KIND}-response",
-            "response": {
-                "type": "arrays",
-                "width": tile.width,
-                "height": tile.height,
-                "arrays": [
-                    {
-                        "name": array.name,
-                        "dtype": array.data.dtype.name,
-                        "axes": list(array.axes),
-                    }
-                    for array in tile.arrays
-                ],
-                "masks": [{"name": mask.name} for mask in tile.masks],
-            },
-        },
-        [
-            *(_bytes_of(array.data) for array in tile.arrays),
-            *(_bytes_of(mask.data) for mask in tile.masks),
-        ],
-    )
+        # The layer draws an expression by now, and the page drops its images.
+        case _:
+            return EmptyReply()
 
 
 def _versions() -> str:
     """Return the versions of Lonboard and of raster-expr, as one line of a bug report."""
     return f"Versions: lonboard {__version__}, raster-expr {version('raster-expr')}"
-
-
-def _bytes_of(array: NDArray[Any]) -> NDArray[np.uint8]:
-    """Return the bytes of a C-contiguous array as a flat array, with no copy."""
-    # Jupyter measures a buffer with `len()`, which is the count of bytes only for a
-    # flat array of bytes. With that count, it sends a large buffer with no copy.
-    return np.frombuffer(array, dtype=np.uint8)
 
 
 def _widgets_by_slot(

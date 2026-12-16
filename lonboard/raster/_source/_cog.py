@@ -225,20 +225,19 @@ class COGSource(RasterSource["Tile"]):
             array.count if name == "band" else name for name in self._dimensions
         )
 
-        masks: tuple[TileMask, ...] = ()
+        tile_mask: TileMask | None = None
         if self._has_mask:
             # `__init__` checks that each image of the file has a mask.
             assert array.mask is not None
 
             # The mask is `True` where a pixel is valid, so its bytes are 1 there.
             mask = np.ascontiguousarray(array.mask).view(np.uint8)
-            masks = (TileMask(name=self._mask_name, data=mask),)
+            tile_mask = TileMask(name=self._mask_name, data=mask)
 
         return TileArrays(
             width=array.width,
             height=array.height,
-            arrays=(TileArray(name=self._name, data=data, axes=axes),),
-            masks=masks,
+            arrays=(TileArray(name=self._name, data=data, axes=axes, mask=tile_mask),),
         )
 
 

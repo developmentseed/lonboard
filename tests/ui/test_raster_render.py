@@ -461,7 +461,6 @@ class TwoArraySource(COGSource):
             width=arrays.width,
             height=arrays.height,
             arrays=tuple(named for named in (array, copy) if named.name in names),
-            masks=arrays.masks,
         )
 
 

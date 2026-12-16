@@ -379,9 +379,13 @@ def test_a_layer_of_a_color_replies_with_the_arrays_of_a_tile():
         "width": 360,
         "height": 180,
         "arrays": [
-            {"name": input_of(source).name, "dtype": "uint8", "axes": ["y", "x"]},
+            {
+                "name": input_of(source).name,
+                "dtype": "uint8",
+                "axes": ["y", "x"],
+                "mask": None,
+            },
         ],
-        "masks": [],
     }
     np.testing.assert_array_equal(np.asarray(buffers[0]), tile.values.ravel())
 

@@ -36,6 +36,20 @@ A callback as `render` is Python code, and it can read a tile of any data type.
 
 
 @dataclass(frozen=True)
+class TileMask:
+    """The mask of an array of a tile, as the page uploads it."""
+
+    name: str
+    """The name of the mask that an input of the expression has."""
+
+    data: NDArray[np.uint8]
+    """One byte for each pixel, C-contiguous: 0 where the pixel is not valid.
+
+    This is the sense of GDAL and rasterio. `numpy.ma` has the opposite sense.
+    """
+
+
+@dataclass(frozen=True)
 class TileArray:
     """One array of a tile, as the page uploads it."""
 
@@ -52,19 +66,8 @@ class TileArray:
     length of another axis, such as the bands.
     """
 
-
-@dataclass(frozen=True)
-class TileMask:
-    """One mask of a tile, as the page uploads it."""
-
-    name: str
-    """The name of the mask that an input of the expression has."""
-
-    data: NDArray[np.uint8]
-    """One byte for each pixel, C-contiguous: 0 where the pixel is not valid.
-
-    This is the sense of GDAL and rasterio. `numpy.ma` has the opposite sense.
-    """
+    mask: TileMask | None = None
+    """The mask of the array, or `None` for an array with no mask."""
 
 
 @dataclass(frozen=True)
@@ -78,10 +81,7 @@ class TileArrays:
     """The height of the tile in pixels."""
 
     arrays: tuple[TileArray, ...]
-    """Each array of the tile."""
-
-    masks: tuple[TileMask, ...]
-    """Each mask of the tile."""
+    """Each array of the tile, with its mask."""
 
 
 class RasterSource(ABC, Generic[T]):

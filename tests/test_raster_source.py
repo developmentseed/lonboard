@@ -13,9 +13,15 @@ from raster_expr.client import Input, Program
 from traitlets import TraitError
 
 from lonboard import RasterLayer
-from lonboard.layer._raster import _handle_tile_request
+from lonboard.layer._raster import _answer
 from lonboard.raster import COGSource, EncodedImage
 from lonboard.raster._drawing import Expression
+from lonboard.raster._messages import (
+    ArraysRequest,
+    ImageRequest,
+    TileIndex,
+    TileRequest,
+)
 from tests.geotiff_files import gradient, masked_quarter, write_geotiff
 
 if TYPE_CHECKING:
@@ -78,19 +84,17 @@ def reply_of_first_tile(
 
     # The source of an expression fetches the arrays of a tile. A `COGSource`
     # fetches them with its `_fetch_tile`.
-    request: dict[str, Any] = {}
+    index = TileIndex(x=0, y=0, z=len(layer._tileset.levels) - 1)
     drawing = layer._drawing
+    request: TileRequest
     if isinstance(drawing, Expression):
-        request["arrays"] = list(drawing.program.inputs) if arrays is None else arrays
+        names = drawing.program.inputs if arrays is None else arrays
+        request = ArraysRequest(id="a-request", index=index, arrays=tuple(names))
         drawing.source._fetch_tile = fetch_and_keep  # type: ignore[method-assign]
+    else:
+        request = ImageRequest(id="a-request", index=index)
 
-    finest_level = len(layer._tileset.levels) - 1
-    msg = {
-        "id": "a-request",
-        "kind": "raster-get-tile-data",
-        "msg": {"tile": {"index": {"x": 0, "y": 0, "z": finest_level}}, **request},
-    }
-    asyncio.run(_handle_tile_request(layer, msg, []))
+    asyncio.run(_answer(layer, request))
     [(content, buffers)] = sent
     return content["response"], buffers, fetched
 
@@ -240,7 +244,12 @@ def test_arrays_reply_of_a_float64_file_is_float32(tmp_path):
 
     response, buffers, [tile] = reply_of_first_tile(layer)
     assert response["arrays"] == [
-        {"name": input_of(source).name, "dtype": "float32", "axes": ["y", "x", 3]},
+        {
+            "name": input_of(source).name,
+            "dtype": "float32",
+            "axes": ["y", "x", 3],
+            "mask": None,
+        },
     ]
     [image] = buffers
     pixels = np.transpose(tile.array.data, (1, 2, 0))
@@ -370,9 +379,13 @@ def test_arrays_reply_of_a_pixel_interleaved_file_has_no_copy(tmp_path):
         "width": 64,
         "height": 64,
         "arrays": [
-            {"name": input_of(source).name, "dtype": "uint8", "axes": ["y", "x", 3]},
+            {
+                "name": input_of(source).name,
+                "dtype": "uint8",
+                "axes": ["y", "x", 3],
+                "mask": None,
+            },
         ],
-        "masks": [],
     }
     [image] = buffers
     assert np.shares_memory(np.asarray(image), tile.array.data)
@@ -386,7 +399,12 @@ def test_arrays_reply_of_a_band_separate_file_has_no_copy(tmp_path):
 
     response, buffers, [tile] = reply_of_first_tile(layer)
     assert response["arrays"] == [
-        {"name": input_of(source).name, "dtype": "uint8", "axes": [3, "y", "x"]},
+        {
+            "name": input_of(source).name,
+            "dtype": "uint8",
+            "axes": [3, "y", "x"],
+            "mask": None,
+        },
     ]
     [image] = buffers
     assert np.shares_memory(np.asarray(image), tile.array.data)
@@ -399,7 +417,7 @@ def test_arrays_reply_has_the_mask_of_the_tile_with_no_copy(tmp_path):
     layer = RasterLayer(source, render=true_color(source))
 
     response, buffers, [tile] = reply_of_first_tile(layer)
-    assert response["masks"] == [{"name": input_of(source).mask}]
+    assert [array["mask"] for array in response["arrays"]] == [input_of(source).mask]
     [_, tile_mask] = buffers
     # The first tile is in the masked quarter, where each pixel is not valid.
     assert np.shares_memory(np.asarray(tile_mask), tile.array.mask)
