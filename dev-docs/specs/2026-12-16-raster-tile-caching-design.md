@@ -2,11 +2,11 @@
 
 **Date:** 2026-12-15
 **PRs:** [#1432](https://github.com/developmentseed/lonboard/pull/1432) (step 1), [#1433](https://github.com/developmentseed/lonboard/pull/1433) (step 2) and [#1434](https://github.com/developmentseed/lonboard/pull/1434) (step 3), one stack. [#1359](https://github.com/developmentseed/lonboard/pull/1359) goes on top of it.
-**Status:** Kyle accepted the recommendations on 2026-12-15 ("all of those recommendations sound good for now"). The page memory is a prototype in the PRs above. The kernel memory is not started.
+**Status:** Kyle accepted the recommendations on 2026-12-15 ("all of those recommendations sound good for now"). The page memory is a prototype in the PRs above. The disk caches are not started.
 **Scope:** The data of the tiles of a `RasterLayer`, on the GPU, in the page, in the browser's disk storage, in the Python kernel and on Python's disk. Not in scope: a public API for caching, a change to the public API of deck.gl-raster, animation.
 **Amended:** 2026-12-16: the choices are decided. A sharded Zarr array is the work of the later `ZarrSource`. The page memory is written and measured. It needs a small change in Python, because only #1359 named the arrays of a tile request.
 
-**Amended:** 2026-12-16, in the review of #1431: a disk cache lives for one session only. So it needs no version of the data, and each source can have one. The first version has a disk cache, with a preliminary switch. The browser disk comes before the two levels of Python, because it can move to deck.gl-raster.
+**Amended:** 2026-12-16, in the review of #1431: a disk cache lives for one session only. So it needs no version of the data, and each source can have one. The first version has a disk cache, with a preliminary switch. The browser disk comes before the two levels of Python, because it can move to deck.gl-raster. Each source has a UUID for the keys of its arrays. Python keeps no chunks in its memory: it keeps them in files, which it maps into memory.
 
 ## The question
 
@@ -34,7 +34,7 @@ Kyle took the recommendation of each one "for now", and the review of #1431 chan
 3. **Which sources get a Python disk cache?**
    - *Decided:* each source that reads from a network, also an `XarraySource`. Kyle's words: "We already have key-values for a source. Like when a given chunk is fetched through Python, we could cache that." The cache belongs to the source object, so it needs no store and no URL.
 4. **How much memory?**
-   - *Decided:* 1 GiB for each cache, "as long as it gets cleaned up when the session ends": the arrays of each map in the page, the files of the browser disk, the chunks of each kernel, and the files of each kernel. The GPU keeps the limit that it has: the trait `max_cache_byte_size`, 256 MiB for each layer.
+   - *Decided:* 1 GiB for each cache, "as long as it gets cleaned up when the session ends": the arrays of each map in the page, the files of the browser disk, and the files of each kernel. Python keeps no chunks in its own memory, because the user needs that for the analysis. The GPU keeps the limit that it has: the trait `max_cache_byte_size`, 256 MiB for each layer.
    - *Alternative:* less, such as 512 MiB each, for small laptops and shared hubs. On a computer whose GPU uses the main memory, an array on the GPU and in the page takes that memory two times.
 5. **Is a source that is made again new data?** This happens when a user runs a cell with `XarraySource(ds)` again.
    - *Recommended:* yes. Nothing is reused, so to run the cell again is also the way to refresh the data. The docs then advise one cell for the source and another for `render`.
@@ -51,7 +51,7 @@ Kyle took the recommendation of each one "for now", and the review of #1431 chan
 - **Keep each array in the memory of the page, by its name and its tile.** A new `render` then uploads the arrays that the page has, and asks Python only for those that it lacks. In #1359 the tile request names its arrays already, and the first PR brings that to `main`.
 - **Change the tiles in place.** deck.gl can empty one tile, load it again and show a coarser tile meanwhile. It needs no change in deck.gl or deck.gl-raster.
 - **Next, give the page a second level on the browser's disk,** in OPFS. The page memory and this level are the two that can move to deck.gl-raster.
-- **Then, keep decoded chunks in the kernel,** and move them to Python's disk when its memory is full. Today, tiles that share a chunk each read it from the store. These two levels are only for Lonboard.
+- **Then, keep decoded chunks in files of the kernel.** Today, tiles that share a chunk each read it from the store. Python maps the files, so they take no memory that the analysis of the user needs. This level is only for Lonboard.
 
 ## Today
 
@@ -82,10 +82,9 @@ With the page memory, on the same tree, the five changes make 2 requests in plac
 | Level | What it keeps | Key | Where it lives | Limit | Build it? |
 |---|---|---|---|---|---|
 | **GPU** | The arrays that the current shader reads, and the colors | The tile of a layer | The tile cache of deck.gl, as today | `max_cache_byte_size`, 256 MiB per layer | exists |
-| **Page memory** | Each array of a tile, as Python sent it, with its mask | Array name, `z`, `x`, `y` | The map, shared by its layers | 1 GiB per map | **first** |
-| **Browser disk** | The same arrays | Session, array, tile | The origin of the page, shared by its maps | 1 GiB, below the quota of the browser | **second** |
-| **Kernel memory** | Each decoded chunk | Source, level, array, chunk | The kernel, shared by all maps | 1 GiB per kernel | third |
-| **Python disk** | The chunks that the kernel memory has no space for | The same key as in the kernel memory | A temporary directory of the kernel | 1 GiB | third, with the kernel memory |
+| **Page memory** | Each array of a tile, as Python sent it, with its mask | Source, array name, `z`, `x`, `y` | The map, shared by its layers | 1 GiB per map | **first** |
+| **Browser disk** | The same arrays | Source, array name, tile | The origin of the page, shared by its maps | 1 GiB, below the quota of the browser | **second** |
+| **Python disk** | Each decoded chunk | Source, level, array, chunk | A temporary directory of the kernel, shared by all maps | 1 GiB per kernel | third |
 
 Each level evicts what was used least recently.
 
@@ -100,38 +99,43 @@ A lost device frees this level. The page memory stays valid.
 ### Page memory
 
 - **The unit is one array of one tile,** with its mask. It is the buffer of the message, with no copy. The JupyterLab code for both of its protocols gives each buffer its own memory, so an evicted array frees its bytes. Another front end could share one block of memory between buffers, and then the count of bytes is too low.
-- **The name of an array is its identity.** Each source makes its names from a counter, such as `xarray-3/DEM`, so one name never means two sources in one kernel. The grid, the data type and the nodata value belong to the source, and they do not change.
-- **It lives in the map.** Each map loads its own copy of the page code, so two layers of one map share the cache, and two maps do not. The memory of the kernel serves a second map.
-- **Nothing else invalidates an entry.** A source is a snapshot: to see data that changed, make a new source. After a kernel restart, a new map starts with an empty cache, so a name that the counter gives again finds nothing old.
+- **The UUID of the source and the name of the array are the identity.** Each source gets a random UUID when it is made (#1433). The names alone are not enough: they come from a counter, such as `xarray-3/DEM`, which starts again in each kernel. The grid, the data type and the nodata value belong to the source, and they do not change.
+- **It lives in the map.** Each map loads its own copy of the page code, so two layers of one map share the cache, and two maps do not. The files of the kernel serve a second map.
+- **Nothing else invalidates an entry.** A source is a snapshot: to see data that changed, make a new source. A new kernel makes new sources, so it finds nothing old.
 - **An error is not cached,** so a later load of the tile asks Python again.
-
-### Kernel memory
-
-- **The unit is one decoded chunk of one array,** after the selection that the user made, such as one time step. For a `COGSource`, it is an internal tile of the file.
-- **One read for each chunk.** A tile that needs a chunk that is being read waits for that read. This matters as much as the cache: 16 tiles inside one large chunk start 16 reads and 16 decodes today.
-- **The key has the source object,** so the chunks go when the source goes (choice 5).
-- **Data in memory is not cached.** xarray has only a private test for this, `_in_memory`, so the PR must choose between that and a check of its own.
-- **A callback uses it too.** A new callback as `render` makes Python draw each tile again, and then it does not read the store again.
-- **No added copy when a tile is one chunk:** the tile is a view of it. Else Python joins the parts of several chunks, which is a copy that the read of today makes too.
 
 ### Python disk
 
-This level is the second part of the kernel memory. A chunk that leaves the memory goes to a file, and the next read takes it from there and not from the network.
+Python has one level, and not a cache in memory with a disk behind it. Kyle: "How will we know when Python's memory is full? The user could be doing other things with their notebook analysis."
 
+- **The unit is one decoded chunk of one array,** after the selection that the user made, such as one time step. For a `COGSource`, it is an internal tile of the file.
+- **Python maps each file into memory,** and cuts the tiles from it. The operating system keeps the parts that are in use, and takes them back when another program or the analysis needs the memory. Lonboard does not have to know when the memory is full. I measured this with chunks of 64 MiB:
+
+  | Step | Time, or memory of the process |
+  |---|---|
+  | Decode one chunk, with no download | 189 ms |
+  | Write it to a file | 83 ms |
+  | Cut a tile of 512 px from the file, the first time | **5 ms** |
+  | Cut the same tile again | **0.15 ms** |
+  | 8 chunks as arrays in memory | 512 MiB more |
+  | 8 chunks as mapped files, all of them read | **0 MiB more** |
+
+- **One read for each chunk.** A tile that needs a chunk that is being read waits for that read, and Python holds the chunk only until those tiles have it. This matters as much as the cache: 16 tiles inside one large chunk start 16 reads and 16 decodes today. It works also when the disk cache is off.
 - **It lives for one session.** The files are in a temporary directory of the kernel, which deletes it at its end. A kernel that is killed cannot do that, so Lonboard also deletes the directories of kernels that no longer run.
-- **The key has the source object,** as in the kernel memory. So the cache needs no URL and no version, and a source that is made again reads the store again (choice 5).
-- **A kernel that runs through the night keeps its data.** Make the source again to get new data, as for the kernel memory.
+- **The key has the UUID of the source,** so it needs no URL and no version, and a source that is made again reads the store again (choice 5). A kernel that runs through the night keeps its data until then.
 - **A missing chunk is data too.** A store that gets new chunks during the session shows them only in a new source.
-- **Some systems have the temporary directory in memory.** There, this level gives nothing, and Lonboard must use another directory or leave it out.
+- **Data in memory and local files are not cached.** xarray has only a private test for the first, `_in_memory`, so the PR must choose between that and a check of its own.
+- **A callback uses it too.** A new callback as `render` makes Python draw each tile again, and then it does not read the store again.
+- **Some systems have the temporary directory in memory.** There, the files take memory, so Lonboard must use another directory or leave this level out.
 
-A later `ZarrSource` opens its own store, so it can keep the compressed bytes of the store in place of decoded chunks. They take less space, and two time steps of one chunk share them. With Icechunk, the snapshot can be part of the key.
+A later `ZarrSource` opens its own store, so it can keep the compressed bytes of the store in place of decoded chunks. They take less space, and two time steps of one chunk share them.
 
 ### Browser disk
 
 This level is the second part of the page memory, in the origin private file system (OPFS), for one session too. Kyle: "I'd suggest supporting the OPFS cache sooner than later. We really want to design this in a way that can be upstreamed to deck.gl-raster at some point."
 
-- **What it adds to the page memory:** it keeps more than 1 GiB, it survives a reload of the page, and the maps of one kernel share it. In Lonboard, it saves the way from the kernel to the browser. In deck.gl-raster, which has no kernel, it saves the request to the store.
-- **The key has an identifier of the session,** because the name of an array, such as `xarray-3/DEM`, is the same in two kernels. Lonboard makes a random one when Python imports it. It does not use the identifier that Jupyter gives a kernel, because that one stays the same after a restart of the kernel, and the names of the arrays then start again at 0. So a new kernel never finds old data, also if the old files are still there. In deck.gl-raster, the application gives this part of the key.
+- **What it adds to the page memory:** it keeps more than 1 GiB, it survives a reload of the page, and the maps of one source share it. In Lonboard, it saves the way from the kernel to the browser. In deck.gl-raster, which has no kernel, it saves the request to the store.
+- **The key has the UUID of the source.** A new kernel makes new sources, so it never finds old data, also if the old files are still there. The kernel ID of Jupyter does not give this, because it stays the same after a restart of the kernel. In deck.gl-raster, the application gives this part of the key.
 - **A worker writes each array after its tile draws,** and not only when the memory is full. Otherwise a reload of the page finds nothing. The bundle of Lonboard starts the worker of maplibre from a string already, so there is a way to ship one.
 - **A tile asks the memory, then the disk, then Python.** Where the disk does not work, the page goes on without it and shows no error.
 
@@ -149,10 +153,10 @@ It has these limits:
 
 - **It can disappear.** Storage is "best-effort" at first, and the browser [should clear it under storage pressure](https://storage.spec.whatwg.org/#storage-pressure). It then clears all the storage of the origin, and not only the files of Lonboard. So Lonboard keeps its limit, and it writes nothing more when the browser says that the quota is full.
 - **The browser does not delete the files at the end of a session.** They were still there after I closed the browser and opened it again. So Lonboard deletes them itself:
-  - Each page holds a [lock](https://w3c.github.io/web-locks/) for its session. The browser frees the lock when the page closes.
+  - Each page holds a [lock](https://w3c.github.io/web-locks/) for each source that it draws. The browser frees the lock when the page closes.
   - Each browser that has WebGPU has Web Locks and OPFS too, by the [compatibility data of MDN](https://github.com/mdn/browser-compat-data). If one of them is missing, the page uses no browser disk, and the page memory still works.
-  - When a map starts, the page deletes the files of each session with no lock. The files of another notebook that is open stay. I tested both in Chromium and in Firefox.
-  - The files of the last session stay until the next map on that server starts, or until the browser needs the space or the user clears the data of the site. That is 1 GiB at most for one server address. No later session reads them, because the key has the session. Kyle accepted this on 2026-12-16.
+  - When a map starts, the page deletes the files of each source with no lock. The files of another notebook that is open stay. I tested both in Chromium and in Firefox.
+  - The files of the last session stay until the next map on that server starts, or until the browser needs the space or the user clears the data of the site. That is 1 GiB at most for one server address. No later session reads them, because the key has the source. Kyle accepted this on 2026-12-16.
 - **It belongs to one origin,** and the port is part of an origin. Jupyter on another port starts with an empty cache.
 - **Some pages have none.** A page with an opaque origin, such as a sandboxed frame, [gets no storage](https://storage.spec.whatwg.org/#obtain-a-storage-key).
 - **The fast file API works [only in a dedicated worker](https://fs.spec.whatwg.org/#api-filesystemfilehandle-createsyncaccesshandle),** so this needs a worker in the bundle of Lonboard.
@@ -161,9 +165,9 @@ The Cache API is no shortcut for deck.gl-raster either: [`put` refuses a respons
 
 ## What each action costs
 
-This is with page memory and kernel memory in place, and with no disk cache. With the browser disk, a reload of the page also needs no data from the kernel. "Run" is the shader and its colors back from the GPU: 33 ms for 16 tiles of 512 px.
+This is with the page memory and the Python disk in place, and with no browser disk. With the browser disk, a reload of the page also needs no data from the kernel. "Run" is the shader and its colors back from the GPU: 33 ms for 16 tiles of 512 px.
 
-| Action | GPU | Page memory | Kernel memory | Store |
+| Action | GPU | Page memory | Python disk | Store |
 |---|---|---|---|---|
 | A parameter changes | run | – | – | – |
 | New `render`, same arrays | compile, run | – | – | – |
@@ -206,8 +210,8 @@ The grid of the tiles follows the chunks of the first variable. Four cases do no
 
 | Case | Today | Proposal |
 |---|---|---|
-| Another variable has other chunks | 9 reads of 4 chunks | Kernel memory: 4 reads |
-| A chunk is larger than 2048 px | Tiles of 512 px, and each one reads the whole chunk | Kernel memory: 1 read |
+| Another variable has other chunks | 9 reads of 4 chunks | Python disk: 4 reads |
+| A chunk is larger than 2048 px | Tiles of 512 px, and each one reads the whole chunk | Python disk: 1 read |
 | **The array is sharded** | **A tile is a whole shard:** 2048 px for inner chunks of 512 px, because xarray gives the shard as the preferred chunk | The later `ZarrSource` knows the shards, and its tiles follow the inner chunks |
 | A chunk has many time steps | The next time step reads the same chunks again | The later `ZarrSource` keeps the bytes of the store |
 
@@ -226,7 +230,7 @@ Everything above works with the public API of deck.gl-raster 0.10. The design of
 | Free them | `releaseTileResources` |
 | The page memory, by the name of the array | The cache on the source, instead of on the layer |
 
-The cache of the page is a module of its own, `src/tile-cache/`. It imports no widget, no deck.gl and no raster-expr. The browser disk goes into the same module, behind the same two steps: get an array by its key, and keep one. That module is the part that moves. The kernel memory and the Python disk stay in Lonboard.
+The cache of the page is a module of its own, `src/tile-cache/`. It imports no widget, no deck.gl and no raster-expr. The browser disk goes into the same module, behind the same two steps: get an array by its key, and keep one. That module is the part that moves. The Python disk stays in Lonboard.
 
 Two things need a better form upstream than Lonboard can give them:
 
@@ -240,7 +244,7 @@ Two things need a better form upstream than Lonboard can give them:
    - A reply with a mask and more than one array is an error for now, because the message does not say which array a mask belongs to. No source sends one yet.
 3. **Only visible tiles run** for a change of a parameter.
 4. **The browser disk,** in OPFS, with the preliminary switch.
-5. **The kernel memory,** with one read for each chunk.
+5. **One read for each chunk** in the kernel, for the tiles that share it.
 6. **The Python disk,** with the same switch.
 
 **After step 2, #1359 can merge.** This is the time from the new value of `render` in Python until each of 16 tiles of 512 px shows it. The data is in the memory of Python, so a store on a network adds its own time to each request:
@@ -253,10 +257,11 @@ Two things need a better form upstream than Lonboard can give them:
 
 ## What I would not build yet
 
+- **A cache in the memory of Python.** The operating system does this for the mapped files.
 - **Data that stays on disk between sessions** (choice 1).
 - **Loading arrays before an expression reads them.** It costs network and memory for data that a user may not draw.
 - **A coarse tile that is loaded only as a placeholder** ([deck.gl-raster#748](https://github.com/developmentseed/deck.gl-raster/issues/748)). It belongs upstream.
-- **Arrays shared between maps in the page.** Each map has its own GPU device and its own copy of the code. The kernel memory serves this case.
+- **Arrays shared between maps in the page.** Each map has its own GPU device and its own copy of the code. The Python disk serves this case.
 - **A cache of GPU arrays apart from the tiles.** The upload is too fast to need it.
 - **New traits for the limits.** They would be a promise about caching. The switch of the disk cache says that it can change.
 
@@ -264,6 +269,7 @@ Two things need a better form upstream than Lonboard can give them:
 
 - **GPU times:** the WebGPU runtime of raster-expr 0.1.0-alpha.3 in headless Chromium, on an NVIDIA GTX 950, the median of 9 runs. For 8 tiles of 1024 px, an array uploads in 27 ms and a run takes 59 ms.
 - **Requests:** a script that counts the calls of Python at #1359, in Chromium with a software GPU.
+- **Mapped files:** chunks of 4096 px of `float32`, with the default compression of Zarr, on an NVMe disk with Linux.
 - **Reads of chunks:** a Zarr store that counts its reads, with zarr-python 3.4.2 and xarray 2026.12.0, on a local disk.
 - **Privacy of OPFS:** a page that writes a marker, other origins that read it, and a search for the marker in the profile directory, in Chromium and Firefox on Linux.
 - **Tiles of deck.gl:** the class `Tileset2D` alone, in Node.
