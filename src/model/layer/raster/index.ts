@@ -43,8 +43,8 @@ import type {
 import {
   arraysRequest,
   imageRequest,
-  KIND_ERROR,
-  KIND_TILE,
+  PAGE_ERROR_KIND,
+  TILE_REQUEST_KIND,
 } from "./messages.js";
 import type { WidgetSlots } from "./parameters.js";
 import { ParameterModel, slotOfWidget } from "./parameters.js";
@@ -268,7 +268,10 @@ export class RasterModel extends BaseLayerModel {
 
     const [message, buffers] = await invoke<
       EmptyReply | ImageReply | ErrorReply
-    >(this.model, imageRequest(index), KIND_TILE, { signal, timeout: 10000 });
+    >(this.model, imageRequest(index), TILE_REQUEST_KIND, {
+      signal,
+      timeout: 10000,
+    });
 
     // A tile intentionally out of bounds may return an "empty" message, which
     // is not an error.
@@ -315,10 +318,15 @@ export class RasterModel extends BaseLayerModel {
       // other, so the reply fits it, also when `render` changes meanwhile.
       const [message, buffers] = await invoke<
         EmptyReply | ArraysReply | ErrorReply
-      >(this.model, arraysRequest(tile.index, runner.inputNames), KIND_TILE, {
-        signal,
-        timeout: 10000,
-      });
+      >(
+        this.model,
+        arraysRequest(tile.index, runner.inputNames),
+        TILE_REQUEST_KIND,
+        {
+          signal,
+          timeout: 10000,
+        },
+      );
 
       if (message.type === "error") {
         console.error("Error fetching tile data:", message.error);
@@ -500,7 +508,7 @@ export class RasterModel extends BaseLayerModel {
     }
 
     this.reportedErrors.add(message);
-    this.model.send(omitUndefined({ kind: KIND_ERROR, message, report }));
+    this.model.send(omitUndefined({ kind: PAGE_ERROR_KIND, message, report }));
   }
 
   /**

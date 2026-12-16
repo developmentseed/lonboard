@@ -23,19 +23,19 @@ if TYPE_CHECKING:
     from lonboard.raster._source import TileArrays
 
 
-class Kind(StrEnum):
+class MessageKind(StrEnum):
     """The kind of a message."""
 
-    CANCEL = "raster-get-tile-data-cancel"
-    """The page does not need the reply to a request any more."""
-
-    ERROR = "raster-error"
+    PAGE_ERROR = "raster-error"
     """An error of the page."""
 
-    REPLY = "raster-get-tile-data-response"
+    TILE_CANCEL = "raster-get-tile-data-cancel"
+    """The page does not need the reply to a request for a tile any more."""
+
+    TILE_REPLY = "raster-get-tile-data-response"
     """The reply of Python to a request for a tile."""
 
-    TILE = "raster-get-tile-data"
+    TILE_REQUEST = "raster-get-tile-data"
     """A request of the page for a tile."""
 
 
@@ -154,7 +154,7 @@ def parse_message(message: object) -> PageMessage | None:  # noqa: PLR0911
     match message:
         # The page asks for the image of a tile.
         case {
-            "kind": Kind.TILE,
+            "kind": MessageKind.TILE_REQUEST,
             "id": str(request_id),
             "msg": {"type": "image", "index": index},
         }:
@@ -162,7 +162,7 @@ def parse_message(message: object) -> PageMessage | None:  # noqa: PLR0911
 
         # The page asks for arrays of a tile.
         case {
-            "kind": Kind.TILE,
+            "kind": MessageKind.TILE_REQUEST,
             "id": str(request_id),
             "msg": {"type": "arrays", "index": index, "arrays": [*names]},
         } if all(isinstance(name, str) for name in names):
@@ -173,19 +173,29 @@ def parse_message(message: object) -> PageMessage | None:  # noqa: PLR0911
             )
 
         # The page does not need a tile any more.
-        case {"kind": Kind.CANCEL, "id": str(request_id)}:
+        case {"kind": MessageKind.TILE_CANCEL, "id": str(request_id)}:
             return CancelRequest(id=request_id)
 
         # An error that is a bug, with its report.
-        case {"kind": Kind.ERROR, "message": str(text), "report": str(report)}:
+        case {
+            "kind": MessageKind.PAGE_ERROR,
+            "message": str(text),
+            "report": str(report),
+        }:
             return PageError(message=text, report=report)
 
         # Each other error.
-        case {"kind": Kind.ERROR, "message": str(text)} if "report" not in message:
+        case {"kind": MessageKind.PAGE_ERROR, "message": str(text)} if (
+            "report" not in message
+        ):
             return PageError(message=text, report=None)
 
         # A message of a raster layer with another layout: a bug of Lonboard.
-        case {"kind": kind} if kind in (Kind.CANCEL, Kind.ERROR, Kind.TILE):
+        case {"kind": kind} if kind in (
+            MessageKind.PAGE_ERROR,
+            MessageKind.TILE_CANCEL,
+            MessageKind.TILE_REQUEST,
+        ):
             raise _layout_err(message)
 
         # A message of another part of Lonboard.
@@ -258,7 +268,11 @@ def encode_reply(
         case ErrorReply(error=error):
             response = {"type": "error", "error": error}
 
-    return {"id": request_id, "kind": Kind.REPLY, "response": response}, buffers
+    return {
+        "id": request_id,
+        "kind": MessageKind.TILE_REPLY,
+        "response": response,
+    }, buffers
 
 
 def _bytes_of(array: NDArray[Any]) -> NDArray[np.uint8]:

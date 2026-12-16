@@ -13,10 +13,10 @@ import type {
 import type { TileIndex } from "../../../gpu/raster/tile-runner.js";
 
 /** The kind of a request for a tile. `invoke` adds the kinds of its reply and of its cancel. */
-export const KIND_TILE = "raster-get-tile-data";
+export const TILE_REQUEST_KIND = "raster-get-tile-data";
 
 /** The kind of a message with an error of the page. */
-export const KIND_ERROR = "raster-error";
+export const PAGE_ERROR_KIND = "raster-error";
 
 /** A request for the image of a tile, which a callback renders. */
 export type ImageRequest = {
