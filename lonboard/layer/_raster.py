@@ -393,7 +393,7 @@ class RasterLayer(BaseLayer, Generic[T]):
             render: The color of each pixel, or a callback that renders a tile.
 
                 A color is an expression of the bands of `source` that ends in
-                `rx.rgb` or `rx.rgba` of raster-expr.
+                `rx.rgb`, `rx.rgba` or `rx.colormap` of raster-expr.
 
                 A callback takes a tile of `source`, such as a
                 [Tile][async_geotiff.Tile] of a `COGSource` or a `DataArray` of an
@@ -410,9 +410,9 @@ class RasterLayer(BaseLayer, Generic[T]):
         Raises:
             TypeError: If `source` is not a source, such as a `GeoTIFF` in place of a
                 `COGSource`.
-            TraitError: If `render` is neither a color of `rx.rgb` or `rx.rgba` nor a
-                callback, or if a color reads an array that `source` does not give,
-                such as the input of another source.
+            TraitError: If `render` is neither a color of `rx.rgb`, `rx.rgba` or
+                `rx.colormap` nor a callback, or if a color reads an array that
+                `source` does not give, such as the input of another source.
             ImportError: If `render` is not a callback and raster-expr is not
                 installed.
 
@@ -787,9 +787,9 @@ class RasterLayer(BaseLayer, Generic[T]):
     render = RasterRenderTrait()
     """What the layer draws.
 
-    For a layer of a source, this is a color of `rx.rgb` or `rx.rgba` of
-    [raster-expr](https://pypi.org/project/raster-expr/): an expression of the bands of
-    the source, or a callback that renders each tile. Set a new color, and the map
+    For a layer of a source, this is a color of `rx.rgb`, `rx.rgba` or `rx.colormap`
+    of [raster-expr](https://pypi.org/project/raster-expr/): an expression of the bands
+    of the source, or a callback that renders each tile. Set a new color, and the map
     draws it at once. The browser runs the new shader on the tiles that it has, with no
     new request to Python. Each tile keeps its old colors until its new colors are
     ready.

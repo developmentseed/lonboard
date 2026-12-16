@@ -123,8 +123,9 @@ class RasterRenderTrait(FixedErrorTraitType):
 
     This allows as input:
 
-    - For a layer of a source, a color of `rx.rgb` or `rx.rgba` of raster-expr that
-      reads only the arrays of the source, or a callback that renders a tile.
+    - For a layer of a source, a color of `rx.rgb`, `rx.rgba` or `rx.colormap` of
+      raster-expr that reads only the arrays of the source, or a callback that renders
+      a tile.
     - For a layer of `from_geotiff` or `from_pmtiles`, a callback that renders a tile.
 
     The trait parses each value one time, with the layer, and keeps the result on the
@@ -167,7 +168,7 @@ class RasterRenderTrait(FixedErrorTraitType):
             self.error(
                 obj,
                 value,
-                info="a color of rx.rgb or rx.rgba, or a callback that renders a tile",
+                info="a color of rx.rgb, rx.rgba or rx.colormap, or a callback that renders a tile",
             )
 
         # raster-expr refuses a color that it cannot compile, and the source refuses an
