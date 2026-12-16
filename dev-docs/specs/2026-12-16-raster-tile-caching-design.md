@@ -42,7 +42,7 @@ Kyle took the recommendation of each one "for now", and the review of #1431 chan
    - *Possible later:* a preliminary method that drops the data of a source, in the kernel and in the page, and keeps the source, its expressions and its layers. It can be added with no break, when a user needs it.
    - *Alternative:* reuse the data when the arrays of the `Dataset` are the same objects. This works for `ds["air"]`. It does not work for `ds.isel(time=0)["air"]`, which is a new object at each call.
 6. **What does the map show while the page computes new colors?** This takes about 0.1 s when the page has the arrays.
-   - *Recommended:* the complete old picture, and then the whole map changes in one step: a tile shows its new colors, or goes blank if it lacks an array. If the browser refuses the new shader, the map goes blank and shows the error. Today it keeps the old colors, which breaks the rule.
+   - *Decided:* the complete old picture, and then the whole map changes in one step. Kyle's words: "it's ok to render old data temporarily but never as a **mix** of old data and new data". In that step, a tile shows its new colors, or goes blank if it lacks an array. If the browser refuses the new shader, the map goes blank and shows the error. Today it keeps the old colors, which breaks the rule.
    - *Alternative:* go blank at once. The map then flashes at each change of `render`.
 
 ## Short answer
@@ -188,7 +188,7 @@ The compile of a shader took 0.3 to 23 ms, and 147 ms for the first one after th
 4. deck.gl loads the empty tiles in view again. It draws a coarser tile that has the new colors, or nothing.
 5. For each of those tiles, the page asks Python for the missing arrays only.
 
-A tile that was loading during the change is not emptied. When its arrays arrive, it checks the newest shader, and it asks for another array if that shader needs one.
+A tile that was loading during the change is not emptied. When its arrays arrive, it checks the newest shader, and it asks for another array if that shader needs one. It appears only when the rest of the map shows the same shader and the same values of the parameters, so the map is never a mix.
 
 **To empty a tile** is to set its `content` to `null` and to call `setNeedsReload()`, on the `Tile2DHeader` that `onTileLoad` gives. I ran this on the `Tileset2D` of deck.gl 9.4.2:
 
