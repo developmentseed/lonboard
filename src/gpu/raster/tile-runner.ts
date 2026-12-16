@@ -130,7 +130,7 @@ export interface RunnerCounters {
   inputsOnGpu: number;
   /** The runs of the program on one tile. */
   dispatches: number;
-  /** The runs of the program on each tile that deck.gl keeps, after a change. */
+  /** The runs of the program on each tile that deck.gl draws, after a change. */
   passes: number;
 }
 
@@ -187,12 +187,14 @@ const READ_BACK_BYTES_PER_PIXEL = 8;
  * The runtime runs on its own WebGPU device, and deck.gl draws with WebGL2.
  * So the output of each tile goes back to the CPU, and then into the textures
  * of the tile on the device of deck.gl. The arrays of a tile stay on the GPU
- * while deck.gl keeps the tile, so that a change of a parameter, or a new
+ * while deck.gl draws the tile, so that a change of a parameter, or a new
  * shader that reads the same arrays, runs again with no new upload.
  *
  * For a shader that reads other arrays, the runner uploads the arrays that the
  * page has in its memory. It empties a tile that lacks an array: deck.gl draws a
  * coarser tile or nothing there, and loads the tile again when it is in view.
+ * Each change empties the hidden tiles too, so that it runs only those that
+ * deck.gl draws.
  */
 export class TileRunner {
   /** The device of the runtime. */
@@ -413,7 +415,7 @@ export class TileRunner {
 
   /**
    * Set the value of a parameter, and run the program again on each tile that
-   * deck.gl keeps, with no new upload.
+   * deck.gl draws, with no new upload. Empty each hidden tile.
    *
    * One pass runs at a time. A change during a pass waits for it, and the next
    * pass takes the newest values, so the values between are not drawn. A value
@@ -438,7 +440,7 @@ export class TileRunner {
    * Run the pipeline of a new shader on the tiles that deck.gl keeps. The old
    * values of the parameters are freed. The tiles keep the colors of the old
    * shader until a pass writes the new ones, and the same pass empties each tile
-   * that lacks an array, so the map changes in one step. One pass runs at a time,
+   * that lacks an array or is hidden, so the map changes in one step. One pass runs at a time,
    * as for a change of a parameter, so the next pass takes the newest shader.
    *
    * `values` holds the value of each slot that a widget gives, and each other
@@ -683,32 +685,23 @@ export class TileRunner {
   }
 
   /**
-   * Give a run for each tile of `stale` that the program can run on. A tile whose
-   * arrays on the GPU do not fit the program gets an upload of the arrays in the
-   * memory of the page, if deck.gl can draw the tile after the change.
+   * Give a run for each tile of `stale` that deck.gl can draw after the change,
+   * and that has each array that the shader reads. A hidden tile gets a run only
+   * if deck.gl can draw it in the place of a tile that lacks an array. The
+   * others can be many, and each one runs when it comes back into view.
    */
   private *runsOf(stale: readonly TileRecord[]): Generator<TileRun> {
-    const { pipeline } = this.program;
-    const others: TileRecord[] = [];
-    for (const record of stale) {
-      if (sameShaderInputs(record.pipeline, pipeline)) {
-        yield { record, inputs: record.inputs, uploadedBytes: null };
-      } else {
-        others.push(record);
-      }
-    }
-
     // The coarser tiles that deck.gl can draw in the place of a tile that lacks
     // an array.
     const placeholders = new Set<DeckTile>();
     const hidden: TileRecord[] = [];
-    for (const record of others) {
+    for (const record of stale) {
       if (isHidden(record)) {
         hidden.push(record);
         continue;
       }
 
-      const run = this.uploadedRun(record);
+      const run = this.runOf(record);
       if (run !== null) {
         yield run;
         continue;
@@ -722,10 +715,9 @@ export class TileRunner {
     }
 
     for (const record of hidden) {
-      const run =
-        record.tile !== null && placeholders.has(record.tile)
-          ? this.uploadedRun(record)
-          : null;
+      const isPlaceholder =
+        record.tile !== null && placeholders.has(record.tile);
+      const run = isPlaceholder ? this.runOf(record) : null;
       if (run !== null) {
         yield run;
       }
@@ -733,10 +725,15 @@ export class TileRunner {
   }
 
   /**
-   * Return a run of a tile on new uploads of the arrays in the memory of the
-   * page, or `null` if the page lacks an array.
+   * Return a run of a tile on its arrays on the GPU, or on new uploads of the
+   * arrays in the memory of the page if the shader reads others. Return `null`
+   * if the page lacks an array.
    */
-  private uploadedRun(record: TileRecord): TileRun | null {
+  private runOf(record: TileRecord): TileRun | null {
+    if (sameShaderInputs(record.pipeline, this.program.pipeline)) {
+      return { record, inputs: record.inputs, uploadedBytes: null };
+    }
+
     const tile = this.owner.arraysOf(record.index, this.inputNames);
     if (tile === null) {
       return null;
