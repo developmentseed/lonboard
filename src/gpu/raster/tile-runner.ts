@@ -208,8 +208,9 @@ export class TileRunner {
   /** The tiles that deck.gl keeps. */
   private readonly records = new Set<TileRecord>();
   /**
-   * The textures of the emptied tiles, which deck.gl can still draw until its
-   * next update. They are clear, so they draw nothing.
+   * The textures of the emptied tiles that deck.gl drew at its last update. It
+   * can still draw them until its next update. They are clear, so they draw
+   * nothing.
    */
   private cleared: ColorTextures[] = [];
   /** The value of each parameter, by its slot, as the buffer of the values holds it. */
@@ -860,8 +861,14 @@ export class TileRunner {
     }
 
     this.drop(record);
-    clearColorTextures(record.textures);
-    this.cleared.push(record.textures);
+    if (tile.isVisible) {
+      clearColorTextures(record.textures);
+      this.cleared.push(record.textures);
+    } else {
+      // deck.gl does not draw the tile, so its textures can go at once.
+      destroyColorTextures(record.textures);
+    }
+
     this.overcount += record.byteLength;
     tile.content = null;
     tile.setNeedsReload();
