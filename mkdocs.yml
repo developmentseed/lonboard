@@ -36,6 +36,7 @@ extra:
 
 nav:
   - "index.md"
+  - Try JupyterLite: https://developmentseed.org/lonboard/jupyterlite/lab/index.html?path=getting-started.ipynb
   - Examples:
       - examples/index.md
       - examples/internet-speeds.ipynb
