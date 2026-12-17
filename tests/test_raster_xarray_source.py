@@ -53,12 +53,13 @@ def band_da() -> xr.DataArray:
 
 
 def fetch(source: XarraySource, x: int, y: int, z: int) -> xr.DataArray:
-    return asyncio.run(source._fetch_tile(x, y, z))
+    return asyncio.run(source._fetch_tile(x, y, z, source._names))
 
 
 def input_of(source: XarraySource) -> Input:
     """Return the one input of the source, as a program reads it."""
-    [image] = source._inputs().values()
+    image = source._input(source._name)
+    assert image is not None
     return image
 
 
@@ -372,15 +373,19 @@ def test_a_layer_of_a_color_replies_with_the_arrays_of_a_tile():
     source = XarraySource(global_da("uint8"))
     layer = RasterLayer(source, render=gray(source))
 
-    response, buffers, tile = reply_of_first_tile(layer)
+    response, buffers, [tile] = reply_of_first_tile(layer)
     assert response == {
         "type": "arrays",
         "width": 360,
         "height": 180,
         "arrays": [
-            {"name": input_of(source).name, "dtype": "uint8", "axes": ["y", "x"]},
+            {
+                "name": input_of(source).name,
+                "dtype": "uint8",
+                "axes": ["y", "x"],
+                "mask": None,
+            },
         ],
-        "masks": [],
     }
     np.testing.assert_array_equal(np.asarray(buffers[0]), tile.values.ravel())
 

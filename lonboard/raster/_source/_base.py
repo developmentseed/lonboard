@@ -15,7 +15,7 @@ from typing import (
 import numpy as np
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator
+    from collections.abc import Iterator, Sequence
 
     from numpy.typing import NDArray
     from raster_expr import Expr
@@ -36,6 +36,20 @@ A callback as `render` is Python code, and it can read a tile of any data type.
 
 
 @dataclass(frozen=True)
+class TileMask:
+    """The mask of an array of a tile, as the page uploads it."""
+
+    name: str
+    """The name of the mask that an input of the expression has."""
+
+    data: NDArray[np.uint8]
+    """One byte for each pixel, C-contiguous: 0 where the pixel is not valid.
+
+    This is the sense of GDAL and rasterio. `numpy.ma` has the opposite sense.
+    """
+
+
+@dataclass(frozen=True)
 class TileArray:
     """One array of a tile, as the page uploads it."""
 
@@ -52,19 +66,8 @@ class TileArray:
     length of another axis, such as the bands.
     """
 
-
-@dataclass(frozen=True)
-class TileMask:
-    """One mask of a tile, as the page uploads it."""
-
-    name: str
-    """The name of the mask that an input of the expression has."""
-
-    data: NDArray[np.uint8]
-    """One byte for each pixel, C-contiguous: 0 where the pixel is not valid.
-
-    This is the sense of GDAL and rasterio. `numpy.ma` has the opposite sense.
-    """
+    mask: TileMask | None = None
+    """The mask of the array, or `None` for an array with no mask."""
 
 
 @dataclass(frozen=True)
@@ -78,10 +81,7 @@ class TileArrays:
     """The height of the tile in pixels."""
 
     arrays: tuple[TileArray, ...]
-    """Each array of the tile."""
-
-    masks: tuple[TileMask, ...]
-    """Each mask of the tile."""
+    """Each array of the tile, with its mask."""
 
 
 class RasterSource(ABC, Generic[T]):
@@ -99,6 +99,9 @@ class RasterSource(ABC, Generic[T]):
     !!! warning
         Expressions are experimental. This API can change in a later version.
     """
+
+    _names: tuple[str, ...]
+    """The name of each array of this source, which is the name of its `rx.input`."""
 
     _tileset: AffineTileset
     """The tile grid of the data, with its coordinate reference system."""
@@ -144,8 +147,8 @@ class RasterSource(ABC, Generic[T]):
         return len(self.to_expr())
 
     @abstractmethod
-    def _inputs(self) -> dict[str, Input]:
-        """Return each array of this source, as a program reads it, by its name."""
+    def _input(self, name: str) -> Input | None:
+        """Return the array of this name, as a program reads it, or `None` if this source gives no such array."""
 
     def _check_program(self, program: Program) -> None:
         """Raise a `ValueError` if `program` reads an array that this source does not give.
@@ -154,9 +157,8 @@ class RasterSource(ABC, Generic[T]):
         another name or other parts. The page would draw no tile for it, or wrong
         colors for another nodata value.
         """
-        arrays = self._inputs()
         for name, array in program.inputs.items():
-            given = arrays.get(name)
+            given = self._input(name)
             if given is None:
                 raise ValueError(
                     f'The expression reads the array "{name}", which this source does not give: the array of another source, or an input of rx.input. An expression of one layer reads the tiles of one source only.',
@@ -167,12 +169,38 @@ class RasterSource(ABC, Generic[T]):
                 )
 
     @abstractmethod
-    async def _fetch_tile(self, x: int, y: int, z: int) -> T:
-        """Fetch the tile at column `x` and row `y` of the level `z` of the grid."""
+    async def _fetch_tile(self, x: int, y: int, z: int, names: Sequence[str]) -> T:
+        """Fetch the tile at column `x` and row `y` of the level `z` of the grid.
+
+        This is the one method of a source that reads data. The tile has the arrays of
+        the names `names`, which are some or all of `_names`. A callback gets the tile
+        as it is, and `_tile_arrays` gives its arrays for an expression.
+        """
 
     @abstractmethod
     def _tile_arrays(self, tile: T) -> TileArrays:
-        """Return the arrays of a tile, in the order of the bytes of the input."""
+        """Return each array of a tile, in the order of the bytes of its input."""
+
+    async def _fetch_arrays(
+        self,
+        x: int,
+        y: int,
+        z: int,
+        names: Sequence[str],
+    ) -> TileArrays:
+        """Fetch the arrays of the names `names` of a tile, for an expression.
+
+        Raises:
+            ValueError: If this source gives no array of a name of `names`.
+
+        """
+        for name in names:
+            if name not in self._names:
+                raise ValueError(
+                    f'The page asks for the array "{name}" of a tile, which this source does not give',
+                )
+
+        return self._tile_arrays(await self._fetch_tile(x, y, z, names))
 
 
 def _storage_type_of(dtype: np.dtype) -> StorageType | None:

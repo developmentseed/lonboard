@@ -8,6 +8,7 @@ import io
 import json
 import math
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from typing import TYPE_CHECKING, Any, TypeVar
 
 import numpy as np
@@ -30,12 +31,14 @@ from tests.geotiff_files import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Coroutine
+    from collections.abc import Callable, Coroutine, Sequence
     from pathlib import Path
 
     from async_geotiff import Tile
     from numpy.typing import NDArray
     from playwright.sync_api import Locator, Page
+
+    from lonboard.raster._source import TileArrays
 
 T = TypeVar("T")
 
@@ -109,6 +112,51 @@ def run(coroutine: Coroutine[Any, Any, T]) -> T:
     """
     with ThreadPoolExecutor(max_workers=1) as pool:
         return pool.submit(asyncio.run, coroutine).result()
+
+
+def before_each_fetch(
+    layer: RasterLayer,
+    before: Callable[[int, int, int], Coroutine[Any, Any, None]],
+) -> None:
+    """Make Python run `before` with the index of each tile before it fetches the tile.
+
+    The layer fetches the tile of a callback, and its source fetches the arrays of a
+    tile of an expression.
+    """
+    fetch_tile = layer._fetch_tile
+
+    async def fetch(x: int, y: int, z: int) -> Any:
+        await before(x, y, z)
+        return await fetch_tile(x=x, y=y, z=z)
+
+    layer._fetch_tile = fetch
+    source = layer._source
+    if source is None:
+        return
+
+    fetch_arrays = source._fetch_arrays
+
+    async def fetch_named(
+        x: int,
+        y: int,
+        z: int,
+        names: Sequence[str],
+    ) -> TileArrays:
+        await before(x, y, z)
+        return await fetch_arrays(x, y, z, names)
+
+    source._fetch_arrays = fetch_named  # type: ignore[method-assign]
+
+
+def count_requests(layer: RasterLayer) -> list[tuple[int, int, int]]:
+    """Keep each tile that Python fetches for the layer, and return the list."""
+    requests = []
+
+    async def keep(x: int, y: int, z: int) -> None:
+        requests.append((x, y, z))
+
+    before_each_fetch(layer, keep)
+    return requests
 
 
 def open_source(path: Path) -> COGSource:
@@ -213,7 +261,7 @@ def offset_on_map(
 
 
 def fetch(source: COGSource, x: int, y: int, z: int) -> Tile:
-    return run(source._fetch_tile(x, y, z))
+    return run(source._fetch_tile(x, y, z, source._names))
 
 
 def true_color_of_tile(tile: Tile) -> tuple[NDArray[np.uint8], NDArray[np.uint8]]:
@@ -373,14 +421,7 @@ def test_tiles_of_an_expression_are_not_fetched_again_on_rerender(
     path = write_geotiff(tmp_path / "gradient.tif", gradient(3, 256, np.uint8))
     layer = true_color_layer(open_source(path))
 
-    requests = []
-    fetch_tile = layer._fetch_tile
-
-    async def count_and_fetch(x: int, y: int, z: int) -> Tile:
-        requests.append((x, y, z))
-        return await fetch_tile(x=x, y=y, z=z)
-
-    layer._fetch_tile = count_and_fetch
+    requests = count_requests(layer)
     show(page_session, layer)
     assert wait_for_tiles(page_session, layer) > 0
     loaded = len(requests)
@@ -528,32 +569,42 @@ def test_a_page_with_no_webgpu_shows_the_cause_on_the_map(
 @pytest.mark.usefixtures("solara_test")
 def test_an_error_of_each_tile_shows_one_time_on_the_map(page_session, tmp_path):
     path = write_geotiff(tmp_path / "gradient.tif", gradient(3, 256, np.uint8))
-    layer = true_color_layer(open_source(path))
-    # Each of the 16 tiles of the view gives the same error, for an input that the
-    # source does not send.
-    shader = json.loads(layer._shader)
-    shader["inputs"][0]["name"] = "other"
-    layer._shader = json.dumps(shader)
+    source = open_source(path)
+    layer = true_color_layer(source)
+    # Each of the 16 tiles of the view gives the same error: Python sends the array
+    # of the shader with another name.
+    fetch_arrays = source._fetch_arrays
+
+    async def fetch_misnamed(
+        x: int,
+        y: int,
+        z: int,
+        names: Sequence[str],
+    ) -> TileArrays:
+        tile = await fetch_arrays(x, y, z, names)
+        arrays = tuple(replace(array, name="other") for array in tile.arrays)
+        return replace(tile, arrays=arrays)
+
+    source._fetch_arrays = fetch_misnamed  # type: ignore[method-assign]
     show(page_session, layer)
 
-    wait_for_error(page_session, layer, 'The tile has no array "other"')
+    error = f'The tile has no array "{source._name}"'
+    wait_for_error(page_session, layer, error)
     page_session.wait_for_timeout(2000)
 
     [text] = [output["text"] for output in layer._error_output.outputs]
-    assert 'Error: The tile has no array "other"' in text
+    assert f"Error: {error}" in text
 
 
 @pytest.mark.usefixtures("solara_test")
 def test_a_tile_that_the_map_aborts_shows_no_error(page_session, tmp_path):
     path = write_geotiff(tmp_path / "gradient.tif", gradient(3, 256, np.uint8))
     layer = true_color_layer(open_source(path))
-    fetch_tile = layer._fetch_tile
 
-    async def fetch_slowly(x: int, y: int, z: int) -> Tile:
+    async def wait(_x: int, _y: int, _z: int) -> None:
         await asyncio.sleep(2)
-        return await fetch_tile(x=x, y=y, z=z)
 
-    layer._fetch_tile = fetch_slowly
+    before_each_fetch(layer, wait)
     m, _ = show(page_session, layer)
     # The map aborts the tiles that it loads when the layer leaves it.
     page_session.wait_for_timeout(1000)
@@ -567,14 +618,7 @@ def test_a_tile_that_the_map_aborts_shows_no_error(page_session, tmp_path):
 def test_a_lost_device_shows_one_text_and_loads_no_new_tile(page_session, tmp_path):
     path = write_geotiff(tmp_path / "gradient.tif", gradient(3, 256, np.uint8))
     layer = true_color_layer(open_source(path))
-    requests = []
-    fetch_tile = layer._fetch_tile
-
-    async def count_and_fetch(x: int, y: int, z: int) -> Tile:
-        requests.append((x, y, z))
-        return await fetch_tile(x=x, y=y, z=z)
-
-    layer._fetch_tile = count_and_fetch
+    requests = count_requests(layer)
     m, _ = show(page_session, layer)
     assert wait_for_tiles(page_session, layer) > 0
 

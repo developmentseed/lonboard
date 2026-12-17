@@ -1,0 +1,40 @@
+{
+  "requests": {
+    "image": {
+      "type": "image",
+      "index": { "x": 1, "y": 2, "z": 3 }
+    },
+    "arrays": {
+      "type": "arrays",
+      "index": { "x": 1, "y": 2, "z": 3 },
+      "arrays": ["red", "nir"]
+    }
+  },
+  "replies": {
+    "empty": { "type": "empty" },
+    "image": { "type": "encoded-image", "media_type": "image/png" },
+    "arrays": {
+      "type": "arrays",
+      "width": 2,
+      "height": 1,
+      "arrays": [
+        {
+          "name": "red",
+          "dtype": "uint8",
+          "axes": ["y", "x"],
+          "mask": "red-mask"
+        },
+        {
+          "name": "nir",
+          "dtype": "uint16",
+          "axes": [1, "y", "x"],
+          "mask": null
+        }
+      ]
+    },
+    "error": { "type": "error", "error": "No such tile" }
+  },
+  "replyBytes": {
+    "arrays": [[7, 8], [1, 0], [1, 0, 2, 0]]
+  }
+}

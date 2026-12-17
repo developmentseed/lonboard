@@ -2,10 +2,11 @@
 
 **Date:** 2026-12-15
 **PRs:** [#1432](https://github.com/developmentseed/lonboard/pull/1432) (step 1), [#1433](https://github.com/developmentseed/lonboard/pull/1433) (step 2) and [#1434](https://github.com/developmentseed/lonboard/pull/1434) (step 3), one stack. [#1359](https://github.com/developmentseed/lonboard/pull/1359) goes on top of it.
-**Status:** In review in [#1431](https://github.com/developmentseed/lonboard/pull/1431). The choices are decided. The page memory is a prototype in the PRs above. The shared reads in Python and the disk cache are not started.
+**Status:** The choices are decided ([#1431](https://github.com/developmentseed/lonboard/pull/1431)). The page memory is in review in the PRs above. The shared reads in Python and the disk cache are not started.
 **Scope:** The data of the tiles of a `RasterLayer`, on the GPU, in the page, in the browser's disk storage, in the Python kernel and on Python's disk. Not in scope: a public API for caching, a change to the public API of deck.gl-raster, animation.
 **Amended:** 2026-12-16: the choices are decided. A sharded Zarr array is the work of the later `ZarrSource`. The page memory is written and measured. It needs a small change in Python, because only #1359 named the arrays of a tile request.
 **Amended:** 2026-12-16, in the review of #1431: the disk holds raw bytes, and the memory holds decoded arrays. So no two levels hold the same data. Lonboard gets a disk cache with the later `ZarrSource`, and the browser disk goes to deck.gl-raster. An `XarraySource` takes any query, and Lonboard does not look for the store behind it. A disk cache lives for one session, and each source has a UUID for the keys of its arrays.
+**Amended:** 2026-12-17, with [#1432](https://github.com/developmentseed/lonboard/pull/1432): in a reply, a mask is a part of its array. So a reply with masks and more than one array is not an error, and the note on it in the order of the work is gone.
 
 ## The question
 
@@ -231,7 +232,6 @@ Two things need a better form upstream than Lonboard can give them:
 
 1. **The page names the arrays of a tile request.** This part of #1359 comes first, so that the page can ask for one array.
 2. **The page memory, and the change in place.** #1359 goes on top of it.
-   - A reply with a mask and more than one array is an error for now, because the message does not say which array a mask belongs to. No source sends one yet.
 3. **Only visible tiles run** for a change of a parameter.
 4. **One read for each chunk** in Python, for the tiles that load together.
 5. **The Python disk,** with `ZarrSource` and the preliminary switch.

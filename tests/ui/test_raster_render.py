@@ -17,8 +17,10 @@ from test_raster_expression import (
     DEVICE_LOST,
     LOSE_DEVICE,
     TILE_COUNT,
+    before_each_fetch,
     canvas_image,
     color_matches,
+    count_requests,
     open_source,
     pixel_at,
     show,
@@ -35,7 +37,7 @@ from lonboard.raster._source._base import TileArray, TileArrays
 from tests.geotiff_files import gradient, write_geotiff
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Sequence
     from pathlib import Path
 
     from async_geotiff import Tile
@@ -188,27 +190,12 @@ def slow_fetch(
     seconds: float = 4,
 ) -> None:
     """Make Python wait before it fetches each tile at `(x, y)` that `is_slow` names."""
-    fetch_tile = layer._fetch_tile
 
-    async def fetch(x: int, y: int, z: int) -> Any:
+    async def wait(x: int, y: int, _z: int) -> None:
         if is_slow(x, y):
             await asyncio.sleep(seconds)
-        return await fetch_tile(x=x, y=y, z=z)
 
-    layer._fetch_tile = fetch
-
-
-def count_requests(layer: RasterLayer) -> list[tuple[int, int, int]]:
-    """Keep each tile that Python fetches for the layer, and return the list."""
-    requests = []
-    fetch_tile = layer._fetch_tile
-
-    async def count_and_fetch(x: int, y: int, z: int) -> Any:
-        requests.append((x, y, z))
-        return await fetch_tile(x=x, y=y, z=z)
-
-    layer._fetch_tile = count_and_fetch
-    return requests
+    before_each_fetch(layer, wait)
 
 
 def true_color(data: NDArray[np.uint8]) -> NDArray[np.uint8]:
@@ -454,19 +441,26 @@ class TwoArraySource(COGSource):
         ]
         return rx.input(self._copy_name, dtype=self._dtype, dims=dims)
 
-    def _inputs(self) -> dict[str, Input]:
-        copy = Program(self.copy()[0].astype("float32")).inputs
-        return {**super()._inputs(), **copy}
+    def _input(self, name: str) -> Input | None:
+        if name != self._copy_name:
+            return super()._input(name)
 
-    def _tile_arrays(self, tile: Tile) -> TileArrays:
-        arrays = super()._tile_arrays(tile)
+        return Program(self.copy()[0].astype("float32")).inputs[name]
+
+    async def _fetch_arrays(
+        self,
+        x: int,
+        y: int,
+        z: int,
+        names: Sequence[str],
+    ) -> TileArrays:
+        arrays = self._tile_arrays(await self._fetch_tile(x, y, z, names))
         [array] = arrays.arrays
         copy = TileArray(name=self._copy_name, data=array.data, axes=array.axes)
         return TileArrays(
             width=arrays.width,
             height=arrays.height,
-            arrays=(array, copy),
-            masks=arrays.masks,
+            arrays=tuple(named for named in (array, copy) if named.name in names),
         )
 
 
