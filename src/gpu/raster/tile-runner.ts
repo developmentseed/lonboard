@@ -644,9 +644,11 @@ export class TileRunner {
       try {
         await this.pass(stale, generation);
       } catch (error) {
-        // The map cannot show the new colors, and the old ones are not valid.
+        // The map cannot show the new colors, and the old ones are not valid. A
+        // change that came during the pass has a newer generation, and a tile
+        // that loads again runs with it.
         if (this.state === "running") {
-          this.commit([], generation);
+          this.commit([], this.generation);
         }
         this.passing = false;
         this.endPass();

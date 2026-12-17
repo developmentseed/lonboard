@@ -630,6 +630,9 @@ export class RasterModel extends BaseLayerModel {
       // loaded tiles again at each render of its layer.
       onPass: () => this.updateStateCallback(),
       onPassError: (error) => {
+        // deck.gl loads the emptied tiles again at its next update.
+        this.updateStateCallback();
+
         // A lost device has a text of its own.
         if (!this.deviceLost) {
           this.reportError(error);
