@@ -132,6 +132,23 @@ HOLD_READ_BACK = """
 }
 """
 
+# Make the next read back that starts after `window.__failReadBack` is set fail,
+# after 2 s.
+FAIL_READ_BACK = """
+() => {
+  const mapAsync = GPUBuffer.prototype.mapAsync;
+  window.__failReadBack = false;
+  GPUBuffer.prototype.mapAsync = async function (...args) {
+    if (window.__failReadBack) {
+      window.__failReadBack = false;
+      await new Promise((resolve) => setTimeout(resolve, 2000));
+      throw new Error("The test fails this read back");
+    }
+    return mapAsync.apply(this, args);
+  };
+}
+"""
+
 # Make the next pipeline of the page wait 3 s after `window.__slowPipeline` is set:
 # the runtime waits for the error scope of a pipeline, and no run of a tile comes
 # between.
@@ -314,6 +331,32 @@ def test_a_change_during_a_pass_draws_the_newest_expression(page_session, tmp_pa
 
     assert check_colors(page_session, layer, source, solid_colors(newest)) == tiles
     assert (after["passes"] - passes, len(requests)) == (2, requested)
+
+
+@pytest.mark.usefixtures("solara_test")
+def test_a_change_during_a_pass_that_fails_draws_the_newest_expression(
+    page_session,
+    tmp_path,
+):
+    # Only a page has a pass on the GPU that can fail.
+    page_session.evaluate(FAIL_READ_BACK)
+    source = gradient_source(tmp_path)
+    layer = RasterLayer(source, render=solid(source, OLD_COLOR))
+    show(page_session, layer)
+    tiles = wait_for_tiles(page_session, layer)
+
+    # The pass of the first new expression fails after 2 s, and the second new
+    # expression comes during it.
+    page_session.evaluate("() => { window.__failReadBack = true; }")
+    layer.render = solid(source, NEW_COLOR)
+    page_session.wait_for_timeout(700)
+    newest = (40, 40, 200)
+    layer.render = solid(source, newest)
+
+    failed = "The test fails this read back"
+    assert failed in wait_for_error(page_session, layer, failed)
+    assert wait_for_tiles(page_session, layer) == tiles
+    assert check_colors(page_session, layer, source, solid_colors(newest)) == tiles
 
 
 @pytest.mark.usefixtures("solara_test")
@@ -515,6 +558,7 @@ def test_two_sources_whose_arrays_have_one_name_draw_their_own_data(
     first = open_source(write_geotiff(tmp_path / "first.tif", data))
     second = open_source(write_geotiff(tmp_path / "second.tif", 255 - data))
     second._name = first._name
+    second._names = first._names
     m, _ = show(page_session, RasterLayer(first, render=rx.rgb(*first)))
     layer = RasterLayer(second, render=rx.rgb(*second))
 
@@ -523,6 +567,7 @@ def test_two_sources_whose_arrays_have_one_name_draw_their_own_data(
     m.add_layer(layer)
 
     tiles = wait_for_tiles(page_session, layer)
+    assert tiles > 0
     assert check_colors(page_session, layer, second, true_color) == tiles
 
 
@@ -776,11 +821,12 @@ def test_a_shader_that_webgpu_refuses_draws_nothing_until_the_next_one(
 ):
     source = gradient_source(tmp_path)
     red, green, blue = source
-    layer = RasterLayer(source, render=rx.rgb(red, green, blue))
+    layer = RasterLayer(source, render=solid(source, OLD_COLOR))
     requests = count_requests(layer)
-    show(page_session, layer)
+    _, canvas = show(page_session, layer)
     tiles = wait_for_tiles(page_session, layer)
     requested = len(requests)
+    assert count_pixels(canvas_image(page_session, canvas), OLD_COLOR) > 0
 
     # raster-expr makes no shader that WebGPU refuses, so the test sends one, as a
     # new value of `render` does.
@@ -790,7 +836,7 @@ def test_a_shader_that_webgpu_refuses_draws_nothing_until_the_next_one(
 
     assert REFUSED in wait_for_error(page_session, layer, REFUSED)
     page_session.wait_for_timeout(500)
-    assert page_session.evaluate(TILE_COUNT, layer.model_id) == 0
+    assert count_pixels(canvas_image(page_session, canvas), OLD_COLOR) == 0
 
     # The page has the arrays of each tile, so the next shader needs no request.
     layer.render = rx.rgb(blue, red, green)
