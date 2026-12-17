@@ -228,14 +228,14 @@ def _layout_err(message: object) -> ValueError:
 def encode_reply(
     request_id: str,
     reply: TileReply,
-) -> tuple[Mapping[str, Any], list[Any]]:
+) -> tuple[Mapping[str, Any], list]:
     """Return the JSON of a reply, and its buffers.
 
     The buffers of arrays are views of their bytes, with no copy: the bytes of each
     array, and then those of its mask if it has one, in the order of `arrays`.
     """
     response: dict[str, Any]
-    buffers: list[Any] = []
+    buffers: list = []
     match reply:
         # A tile with nothing to draw.
         case EmptyReply():
@@ -281,7 +281,7 @@ def encode_reply(
     }, buffers
 
 
-def _bytes_of(array: NDArray[Any]) -> NDArray[np.uint8]:
+def _bytes_of(array: NDArray) -> NDArray[np.uint8]:
     """Return the bytes of a C-contiguous array as a flat array, with no copy."""
     # Jupyter measures a buffer with `len()`, which is the count of bytes only for a
     # flat array of bytes. With that count, it sends a large buffer with no copy.
