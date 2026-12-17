@@ -93,6 +93,21 @@ def test_view_state_globe_view_dict():
     assert m.view_state == GlobeViewState(**view_state)
 
 
+def test_view_state_globe_view_dict_before_view():
+    view_state = {
+        "longitude": -122.45,
+        "latitude": 37.8,
+        "zoom": 2.0,
+    }
+    m = Map(
+        [],
+        view_state=view_state,
+        view=GlobeView(),
+        basemap=MaplibreBasemap(mode="interleaved"),
+    )
+    assert m.view_state == GlobeViewState(**view_state)
+
+
 def test_view_state_globe_view_instance():
     view_state = GlobeViewState(longitude=-122.45, latitude=37.8, zoom=2.0)
     m = Map(
