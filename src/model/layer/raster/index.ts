@@ -38,14 +38,22 @@ import { omitUndefined } from "../../../util.js";
 import { invoke } from "../../dispatch.js";
 import { initializeChildModels } from "../../initialize.js";
 import { BaseLayerModel } from "../base.js";
-import type { ArraysReply, PageArray } from "./arrays.js";
-import { decodeTileArrays, joinTileArrays, splitTileArrays } from "./arrays.js";
+import type { PageArray } from "./arrays.js";
+import { decodeTileArrays, joinTileArrays } from "./arrays.js";
+import type {
+  ArraysReply,
+  EmptyReply,
+  ErrorReply,
+  ImageReply,
+} from "./messages.js";
+import {
+  arraysRequest,
+  imageRequest,
+  PAGE_ERROR_KIND,
+  TILE_REQUEST_KIND,
+} from "./messages.js";
 import type { WidgetSlots } from "./parameters.js";
 import { ParameterModel, slotOfWidget } from "./parameters.js";
-
-// These must be kept in sync with lonboard/layer/_raster.py
-const MSG_KIND = "raster-get-tile-data";
-const MSG_KIND_ERROR = "raster-error";
 
 /** The largest sum of the bytes of {@link PAGE_ARRAYS}: 1 GiB. */
 const PAGE_ARRAY_BYTES = 2 ** 30;
@@ -57,17 +65,6 @@ const PAGE_ARRAY_BYTES = 2 ** 30;
  * identifier of its source, so two layers of one source share its tiles.
  */
 const PAGE_ARRAYS = new TileArrayCache<PageArray>(PAGE_ARRAY_BYTES);
-
-type TileResponse =
-  | { type: "empty" }
-  | { type: "encoded-image"; media_type: string }
-  | { error: string };
-
-/** The reply of Python to a tile request of a layer that draws an expression. */
-type ExpressionTileResponse =
-  | { type: "empty" }
-  | ArraysReply
-  | { error: string };
 
 type TileData = MinimalTileData & {
   image: TextureSource;
@@ -285,26 +282,21 @@ export class RasterModel extends BaseLayerModel {
   ): Promise<TileData | null> => {
     const { index } = tile;
     const { signal } = tile;
-    const { x, y, z } = index;
 
-    const [message, buffers] = await invoke<TileResponse>(
-      this.model,
-      {
-        tile: {
-          index: { x, y, z },
-        },
-      },
-      MSG_KIND,
-      { signal, timeout: 10000 },
-    );
+    const [message, buffers] = await invoke<
+      EmptyReply | ImageReply | ErrorReply
+    >(this.model, imageRequest(index), TILE_REQUEST_KIND, {
+      signal,
+      timeout: 10000,
+    });
 
     // A tile intentionally out of bounds may return an "empty" message, which
     // is not an error.
-    if ("type" in message && message.type === "empty") {
+    if (message.type === "empty") {
       return null;
     }
 
-    if ("error" in message) {
+    if (message.type === "error") {
       console.error("Error fetching tile data:", message.error);
       return null;
     }
@@ -384,15 +376,14 @@ export class RasterModel extends BaseLayerModel {
       return joinTileArrays(held);
     }
 
-    const { x, y, z } = index;
-    const [message, buffers] = await invoke<ExpressionTileResponse>(
-      this.model,
-      { tile: { index: { x, y, z } }, arrays: missing },
-      MSG_KIND,
-      { signal, timeout: 10000 },
-    );
+    const [message, buffers] = await invoke<
+      EmptyReply | ArraysReply | ErrorReply
+    >(this.model, arraysRequest(index, missing), TILE_REQUEST_KIND, {
+      signal,
+      timeout: 10000,
+    });
 
-    if ("error" in message) {
+    if (message.type === "error") {
       console.error("Error fetching tile data:", message.error);
       return null;
     }
@@ -401,7 +392,7 @@ export class RasterModel extends BaseLayerModel {
       return null;
     }
 
-    const loaded = splitTileArrays(decodeTileArrays(message, buffers));
+    const loaded = decodeTileArrays(message, buffers);
     for (const name of missing) {
       const array = loaded.get(name);
       if (array === undefined) {
@@ -594,7 +585,7 @@ export class RasterModel extends BaseLayerModel {
     }
 
     this.reportedErrors.add(message);
-    this.model.send(omitUndefined({ kind: MSG_KIND_ERROR, message, report }));
+    this.model.send(omitUndefined({ kind: PAGE_ERROR_KIND, message, report }));
   }
 
   /**

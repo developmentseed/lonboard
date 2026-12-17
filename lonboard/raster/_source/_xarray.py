@@ -13,7 +13,6 @@ from lonboard.raster._source._base import (
     StorageType,
     TileArray,
     TileArrays,
-    _no_array_err,
     _require_raster_expr,
     _storage_type_of,
 )
@@ -198,6 +197,7 @@ class XarraySource(RasterSource["xr.DataArray"]):
         self._band_count = data.sizes[BAND_DIM] if data.ndim == 3 else None
         self._loader = WindowLoader(use_async=data.chunks is None)
         self._name = f"xarray-{next(_SOURCE_NUMBERS)}"
+        self._names = (self._name,)
 
         coarsest = self._tileset.levels[0]
         self._bounds = wgs84_bounds(coarsest, crs)
@@ -255,27 +255,19 @@ class XarraySource(RasterSource["xr.DataArray"]):
         plane = expr if self._band_count is None else expr[0]
         return Program(plane.astype("float32")).inputs[name]
 
-    async def _fetch_tile(self, x: int, y: int, z: int) -> xr.DataArray:
+    async def _fetch_tile(
+        self,
+        x: int,
+        y: int,
+        z: int,
+        names: Sequence[str],  # noqa: ARG002
+    ) -> xr.DataArray:
+        # The source has one array, so each tile has it.
         level = self._tileset.levels[z]
         rows = slice(y * level.tile_height, (y + 1) * level.tile_height)
         columns = slice(x * level.tile_width, (x + 1) * level.tile_width)
         window = self._arrays[z].isel({self._y_dim: rows, self._x_dim: columns})
         return await self._loader.load(window)
-
-    async def _fetch_arrays(
-        self,
-        x: int,
-        y: int,
-        z: int,
-        names: Sequence[str],
-    ) -> TileArrays:
-        # The source gives one array, so a shader that reads an array of the source
-        # reads that one.
-        for name in names:
-            if name != self._name:
-                raise _no_array_err(name)
-
-        return self._tile_arrays(await self._fetch_tile(x, y, z))
 
     def _tile_arrays(self, tile: xr.DataArray) -> TileArrays:
         """Return the array of a tile, in the order of the bytes of the input."""
@@ -295,7 +287,6 @@ class XarraySource(RasterSource["xr.DataArray"]):
             width=tile.sizes[self._x_dim],
             height=tile.sizes[self._y_dim],
             arrays=(array,),
-            masks=(),
         )
 
     def _storage_type(self) -> StorageType:

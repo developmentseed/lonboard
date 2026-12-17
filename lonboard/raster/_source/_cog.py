@@ -14,7 +14,6 @@ from lonboard.raster._source._base import (
     TileArray,
     TileArrays,
     TileMask,
-    _no_array_err,
     _require_raster_expr,
     _storage_type_of,
 )
@@ -104,6 +103,7 @@ class COGSource(RasterSource["Tile"]):
                 self._nodata = float(np.float32(self._nodata))
 
         self._name = f"cog-{next(_SOURCE_NUMBERS)}"
+        self._names = (self._name,)
         self._mask_name = f"{self._name}-mask"
 
         self._dimensions: tuple[Dimension, ...]
@@ -189,23 +189,15 @@ class COGSource(RasterSource["Tile"]):
         band = self.to_expr()[0].astype("float32")
         return Program(band).inputs[name]
 
-    async def _fetch_tile(self, x: int, y: int, z: int) -> Tile:
-        return await self._images[z].fetch_tile(x, y, boundless=False)
-
-    async def _fetch_arrays(
+    async def _fetch_tile(
         self,
         x: int,
         y: int,
         z: int,
-        names: Sequence[str],
-    ) -> TileArrays:
-        # The source gives one array, so a shader that reads an array of the source
-        # reads that one.
-        for name in names:
-            if name != self._name:
-                raise _no_array_err(name)
-
-        return self._tile_arrays(await self._fetch_tile(x, y, z))
+        names: Sequence[str],  # noqa: ARG002
+    ) -> Tile:
+        # The source has one array, so each tile has it.
+        return await self._images[z].fetch_tile(x, y, boundless=False)
 
     def _tile_arrays(self, tile: Tile) -> TileArrays:
         """Return the array of a tile, in the order of the bytes of the input, and its mask."""
@@ -225,20 +217,19 @@ class COGSource(RasterSource["Tile"]):
             array.count if name == "band" else name for name in self._dimensions
         )
 
-        masks: tuple[TileMask, ...] = ()
+        tile_mask: TileMask | None = None
         if self._has_mask:
             # `__init__` checks that each image of the file has a mask.
             assert array.mask is not None
 
             # The mask is `True` where a pixel is valid, so its bytes are 1 there.
             mask = np.ascontiguousarray(array.mask).view(np.uint8)
-            masks = (TileMask(name=self._mask_name, data=mask),)
+            tile_mask = TileMask(name=self._mask_name, data=mask)
 
         return TileArrays(
             width=array.width,
             height=array.height,
-            arrays=(TileArray(name=self._name, data=data, axes=axes),),
-            masks=masks,
+            arrays=(TileArray(name=self._name, data=data, axes=axes, mask=tile_mask),),
         )
 
 
