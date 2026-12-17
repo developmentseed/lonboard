@@ -1,48 +1,22 @@
 import type {
   ArrayWithAxes,
   InputArray,
-  InputAxis,
   StorageType,
 } from "@developmentseed/raster-expr-webgpu-runtime";
 import type { SourceTile } from "../../../gpu/raster/tile-runner.js";
+import type { ArraysReply } from "./messages.js";
 
-/** One array of an `arrays` reply: its name, its data type and its axes. */
-export interface ArrayDescription {
-  /** The name of the input that reads the array. */
-  readonly name: string;
-  /** The data type of the elements of the array. */
-  readonly dtype: StorageType;
-  /** The axes of the array, in the order of its bytes. */
-  readonly axes: readonly InputAxis[];
-}
-
-/** One mask of an `arrays` reply. */
-export interface MaskDescription {
+/** The mask of an array of a tile. */
+export interface PageMask {
   /** The name of the mask that an input of the shader has. */
   readonly name: string;
+  /** One byte for each pixel: 0 where the pixel is not valid. */
+  readonly data: Uint8Array;
 }
 
 /**
- * The reply of Python to a tile request of a layer that draws an expression.
- * The buffers of the message are the bytes of the arrays, in the order of
- * `arrays`, and then the bytes of the masks, in the order of `masks`.
- */
-export interface ArraysReply {
-  /** The kind of the reply. */
-  readonly type: "arrays";
-  /** The width of the tile in pixels. */
-  readonly width: number;
-  /** The height of the tile in pixels. */
-  readonly height: number;
-  /** Each array of the tile. */
-  readonly arrays: readonly ArrayDescription[];
-  /** Each mask of the tile: one byte for each pixel, 0 where it is not valid. */
-  readonly masks: readonly MaskDescription[];
-}
-
-/**
- * One array of a tile with the masks of its input, as the page keeps it in
- * memory. It is the array of a message of Python, with no copy.
+ * One array of a tile with its mask, as the page keeps it in memory. It is the
+ * array of a message of Python, with no copy.
  */
 export interface PageArray {
   /** The width of the tile in pixels. */
@@ -51,9 +25,9 @@ export interface PageArray {
   readonly height: number;
   /** The array with its axes. */
   readonly array: ArrayWithAxes;
-  /** Each mask of the input that reads the array, by its name. */
-  readonly masks: ReadonlyMap<string, Uint8Array>;
-  /** The bytes of the array and of its masks. */
+  /** The mask of the array, or `null` for an array with no mask. */
+  readonly mask: PageMask | null;
+  /** The bytes of the array and of its mask. */
   readonly byteLength: number;
 }
 
@@ -69,7 +43,7 @@ const TYPED_ARRAYS = {
 } as const;
 
 /**
- * Return the arrays of a tile from an `arrays` reply and the buffers of its
+ * Return each array of an `arrays` reply by its name, from the buffers of its
  * message.
  *
  * An array is a view of its buffer, with no copy. A typed array cannot start
@@ -79,59 +53,36 @@ const TYPED_ARRAYS = {
 export function decodeTileArrays(
   reply: ArraysReply,
   buffers: readonly DataView[],
-): SourceTile {
-  const arrayCount = reply.arrays.length;
-  const maskCount = reply.masks.length;
-  if (buffers.length !== arrayCount + maskCount) {
+): Map<string, PageArray> {
+  const maskCount = reply.arrays.filter(({ mask }) => mask !== null).length;
+  if (buffers.length !== reply.arrays.length + maskCount) {
     throw new Error(
-      `The reply has ${arrayCount} arrays, ${maskCount} masks and ${buffers.length} buffers`,
+      `The reply has ${reply.arrays.length} arrays, ${maskCount} masks and ${buffers.length} buffers`,
     );
   }
 
-  const arrays = new Map<string, ArrayWithAxes>();
-  for (const [index, { name, dtype, axes }] of reply.arrays.entries()) {
-    arrays.set(name, { data: typedArray(dtype, buffers[index]), axes });
-  }
-
-  const masks = new Map<string, Uint8Array>();
-  for (const [index, { name }] of reply.masks.entries()) {
-    const { buffer, byteOffset, byteLength } = buffers[arrayCount + index];
-    masks.set(name, new Uint8Array(buffer, byteOffset, byteLength));
-  }
-  return { width: reply.width, height: reply.height, arrays, masks };
-}
-
-/**
- * Return each array of a tile by its name, as the page keeps it.
- *
- * A reply does not say which array a mask belongs to. So a tile with a mask and
- * more than one array is an error, and no source sends one yet.
- */
-export function splitTileArrays(tile: SourceTile): Map<string, PageArray> {
-  const { width, height, masks } = tile;
-  if (masks.size > 0 && tile.arrays.size > 1) {
-    throw new Error(
-      `The reply has ${tile.arrays.size} arrays and ${masks.size} masks, and it does not say which array has which mask`,
-    );
-  }
-
-  let maskBytes = 0;
-  for (const mask of masks.values()) {
-    maskBytes += mask.byteLength;
-  }
-
+  const { width, height } = reply;
   const arrays = new Map<string, PageArray>();
-  for (const [name, array] of tile.arrays) {
-    const byteLength = array.data.byteLength + maskBytes;
-    arrays.set(name, { width, height, array, masks, byteLength });
+  let next = 0;
+  for (const { name, dtype, axes, mask: maskName } of reply.arrays) {
+    const array = { data: typedArray(dtype, buffers[next]), axes };
+    next += 1;
+
+    let mask: PageMask | null = null;
+    if (maskName !== null) {
+      const { buffer, byteOffset, byteLength } = buffers[next];
+      const data = new Uint8Array(buffer, byteOffset, byteLength);
+      mask = { name: maskName, data };
+      next += 1;
+    }
+
+    const byteLength = array.data.byteLength + (mask?.data.byteLength ?? 0);
+    arrays.set(name, { width, height, array, mask, byteLength });
   }
   return arrays;
 }
 
-/**
- * Return the tile of some of its arrays, which {@link splitTileArrays} gave, or
- * `null` for no array.
- */
+/** Return the tile of some of its arrays, as the runner takes it, or `null` for no array. */
 export function joinTileArrays(
   parts: ReadonlyMap<string, PageArray>,
 ): SourceTile | null {
@@ -142,10 +93,10 @@ export function joinTileArrays(
 
   const arrays = new Map<string, ArrayWithAxes>();
   const masks = new Map<string, Uint8Array>();
-  for (const [name, part] of parts) {
-    arrays.set(name, part.array);
-    for (const [maskName, mask] of part.masks) {
-      masks.set(maskName, mask);
+  for (const [name, { array, mask }] of parts) {
+    arrays.set(name, array);
+    if (mask !== null) {
+      masks.set(mask.name, mask.data);
     }
   }
   return { width: first.width, height: first.height, arrays, masks };

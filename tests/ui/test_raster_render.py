@@ -458,14 +458,13 @@ class TwoArraySource(COGSource):
         names: Sequence[str],
     ) -> TileArrays:
         self.asked.append(tuple(names))
-        arrays = self._tile_arrays(await self._fetch_tile(x, y, z))
+        arrays = self._tile_arrays(await self._fetch_tile(x, y, z, names))
         [array] = arrays.arrays
         copy = TileArray(name=self._copy_name, data=array.data, axes=array.axes)
         return TileArrays(
             width=arrays.width,
             height=arrays.height,
             arrays=tuple(named for named in (array, copy) if named.name in names),
-            masks=arrays.masks,
         )
 
 
