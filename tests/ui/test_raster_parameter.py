@@ -255,6 +255,72 @@ def test_a_move_runs_each_tile_once_with_no_upload_and_no_tile_request(
 
 
 @pytest.mark.usefixtures("solara_test")
+def test_a_move_runs_only_the_tiles_in_view_and_a_hidden_tile_when_it_comes_back(
+    page_session,
+    tmp_path,
+):
+    path = write_geotiff(tmp_path / "gradient.tif", gradient(3, 256, np.uint8))
+    source = open_source(path)
+    threshold = rx.param(100.0)
+    layer = threshold_layer(source, threshold)
+    requests = count_requests(layer)
+    # The map shows the 4 tiles of the middle level, and then the 16 of the finest.
+    m, _ = show(page_session, layer, {**VIEW_STATE, "zoom": 6})
+    hidden = wait_for_tiles(page_session, layer)
+    m.set_view_state(zoom=7)
+    page_session.wait_for_timeout(1000)
+    assert wait_for_tiles(page_session, layer) == hidden + 16
+    before = counters(page_session, layer)
+    requested = len(requests)
+
+    layer.parameter(threshold).value = 180.0
+    after = wait_for_passes(page_session, layer, before["passes"] + 1)
+    assert after["dispatches"] - before["dispatches"] == 16
+
+    m.set_view_state(zoom=6)
+    page_session.wait_for_timeout(1000)
+    assert wait_for_tiles(page_session, layer) == hidden + 16
+    assert check_textures(page_session, layer, source, 180.0) == hidden + 16
+    assert len(requests) == requested
+
+
+@pytest.mark.usefixtures("solara_test")
+def test_a_move_keeps_a_tile_of_the_view_that_deck_gl_has_not_drawn_yet(
+    page_session,
+    tmp_path,
+):
+    path = write_geotiff(tmp_path / "gradient.tif", gradient(3, 256, np.uint8))
+    threshold = rx.param(100.0)
+    layer = threshold_layer(open_source(path), threshold)
+    show(page_session, layer)
+    assert wait_for_tiles(page_session, layer) > 0
+
+    # deck.gl sets `isVisible` at its next update, so a tile that has just loaded
+    # is selected and not visible. The value changes before that update.
+    result = page_session.evaluate(
+        """async ([id, slot]) => {
+          const runner = window.__lonboardTileRunners.get(id);
+          const [record] = runner.records;
+          record.tile = {
+            isVisible: false,
+            isSelected: true,
+            parent: null,
+            content: record,
+            setNeedsReload: () => {},
+          };
+          runner.setParameter(slot, 180);
+          while (runner.passing) {
+            await new Promise((resolve) => setTimeout(resolve, 20));
+          }
+          return { released: record.released, isNew: record.shown === runner.generation };
+        }""",
+        [layer.model_id, slot_of(layer, threshold)],
+    )
+
+    assert result == {"released": False, "isNew": True}
+
+
+@pytest.mark.usefixtures("solara_test")
 def test_a_pass_draws_the_newest_value_and_skips_the_values_between(
     page_session,
     tmp_path,
