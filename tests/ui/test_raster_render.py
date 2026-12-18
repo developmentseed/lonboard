@@ -149,6 +149,21 @@ FAIL_READ_BACK = """
 }
 """
 
+# Destroy the textures of each tile, as the runner does when the layer drops it, and
+# draw before deck.gl updates its layers. Return the error of WebGL: 0 is no error.
+DRAW_AFTER_RELEASE = """
+(id) => {
+  const runner = window.__lonboardTileRunners.get(id);
+  const { gl } = window.__deck.device;
+  while (gl.getError() !== gl.NO_ERROR) {}
+  for (const record of [...runner.records]) {
+    runner.release(record);
+  }
+  window.__deck.redraw("test");
+  return gl.getError();
+}
+"""
+
 # Make the next pipeline of the page wait 3 s after `window.__slowPipeline` is set:
 # the runtime waits for the error scope of a pipeline, and no run of a tile comes
 # between.
@@ -357,6 +372,20 @@ def test_a_change_during_a_pass_that_fails_draws_the_newest_expression(
     assert failed in wait_for_error(page_session, layer, failed)
     assert wait_for_tiles(page_session, layer) == tiles
     assert check_colors(page_session, layer, source, solid_colors(newest)) == tiles
+
+
+@pytest.mark.usefixtures("solara_test")
+def test_a_draw_before_the_next_update_of_deck_gl_reads_no_destroyed_texture(
+    page_session,
+    tmp_path,
+):
+    # Only a page has a draw of deck.gl between a change and its next update.
+    source = gradient_source(tmp_path)
+    layer = RasterLayer(source, render=solid(source, OLD_COLOR))
+    show(page_session, layer)
+    assert wait_for_tiles(page_session, layer) > 0
+
+    assert page_session.evaluate(DRAW_AFTER_RELEASE, layer.model_id) == 0
 
 
 @pytest.mark.usefixtures("solara_test")
