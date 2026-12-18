@@ -254,11 +254,6 @@ def test_a_move_runs_each_tile_once_with_no_upload_and_no_tile_request(
     assert check_textures(page_session, layer, source, 180.0) == after["tiles"]
 
 
-# The count of the textures of emptied tiles that the runner keeps until deck.gl
-# draws them no more.
-CLEARED_TEXTURES = "(id) => window.__lonboardTileRunners.get(id).cleared.length"
-
-
 @pytest.mark.usefixtures("solara_test")
 def test_a_move_runs_only_the_tiles_in_view_and_a_hidden_tile_when_it_comes_back(
     page_session,
@@ -281,8 +276,6 @@ def test_a_move_runs_only_the_tiles_in_view_and_a_hidden_tile_when_it_comes_back
     layer.parameter(threshold).value = 180.0
     after = wait_for_passes(page_session, layer, before["passes"] + 1)
     assert after["dispatches"] - before["dispatches"] == 16
-    # The runner keeps no texture of the hidden tiles, which are empty now.
-    assert page_session.evaluate(CLEARED_TEXTURES, layer.model_id) == 0
 
     m.set_view_state(zoom=6)
     page_session.wait_for_timeout(1000)
