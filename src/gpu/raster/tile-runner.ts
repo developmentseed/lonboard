@@ -23,6 +23,7 @@ import {
   uploadInputs,
 } from "@developmentseed/raster-expr-webgpu-runtime";
 import type { Device } from "@luma.gl/core";
+import type { TileIndex } from "../../tile-cache/array-cache.js";
 import { sameShaderInputs } from "./shader-inputs.js";
 import type { ColorTextures, TextureBytes } from "./textures.js";
 import {
@@ -60,14 +61,25 @@ export interface RunningProgram {
   readonly values: ParameterValues;
 }
 
-/** The position of a tile in the tile grid. */
-export interface TileIndex {
-  /** The column of the tile. */
-  readonly x: number;
-  /** The row of the tile. */
-  readonly y: number;
-  /** The level of the tile in the grid. */
-  readonly z: number;
+/**
+ * A tile of deck.gl that has a record as its content. It is the part of the
+ * `Tile2DHeader` of deck.gl that a runner uses.
+ */
+export interface DeckTile {
+  /**
+   * Whether deck.gl draws the tile, also in the place of another tile. deck.gl
+   * sets it at each update, so it is false for a tile that loaded after that
+   * update. The runner sets it to false for a tile whose textures it destroys.
+   */
+  isVisible: boolean;
+  /** Whether the tile is one of the tiles of the view. */
+  readonly isSelected: boolean;
+  /** The nearest coarser tile that deck.gl has. */
+  readonly parent: DeckTile | null;
+  /** What deck.gl draws the tile with. */
+  content: TileRecord | null;
+  /** Make deck.gl load the tile again when it is in view. */
+  setNeedsReload(): void;
 }
 
 /** One tile that deck.gl keeps: its arrays on the GPU, and the textures of its color. */
@@ -83,9 +95,13 @@ export interface TileRecord {
    * runtime, and of its textures on the device of deck.gl. deck.gl removes
    * tiles that it does not show when the sum is above `maxCacheByteSize`.
    */
-  readonly byteLength: number;
+  byteLength: number;
   /** The arrays and the masks of the tile on the device of the runtime. */
-  readonly inputs: TileInputs;
+  inputs: TileInputs;
+  /** The pipeline whose inputs `inputs` are, in its order. */
+  pipeline: Pipeline;
+  /** The tile of deck.gl, or `null` until deck.gl has the record as its content. */
+  tile: DeckTile | null;
   /** The color of the tile on the device of deck.gl. */
   readonly textures: ColorTextures;
   /** The generation of the values of the parameters that the textures show. */
@@ -125,12 +141,35 @@ export interface RunnerCounters {
  */
 type RunnerState = "running" | "lost" | "destroyed";
 
-/** What the owner of a runner hears from it. */
-export interface RunnerListener {
+/** What a runner asks its owner, and what it tells it. */
+export interface RunnerOwner {
+  /**
+   * Return the arrays `names` of a tile if the page has each one in its memory,
+   * or else `null`.
+   */
+  readonly arraysOf: (
+    index: TileIndex,
+    names: readonly string[],
+  ) => SourceTile | null;
   /** A pass wrote new colors into the textures of the tiles. */
   readonly onPass: () => void;
-  /** A pass failed. The tiles keep the colors that they had. */
+  /** A pass failed. The tiles are empty, and deck.gl loads those in view again. */
   readonly onPassError: (error: unknown) => void;
+}
+
+/** One run of a pass: a tile, and the arrays that its run reads. */
+interface TileRun {
+  /** The tile. */
+  readonly record: TileRecord;
+  /** The arrays of the tile on the GPU. */
+  readonly inputs: TileInputs;
+  /** The pipeline of the run. */
+  readonly pipeline: Pipeline;
+  /**
+   * The bytes of arrays that the pass uploaded for the run, or `null` for a run
+   * on the arrays that the tile has.
+   */
+  readonly uploadedBytes: number | null;
 }
 
 /** The bytes of one pixel of the two textures of a tile. */
@@ -152,24 +191,37 @@ const READ_BACK_BYTES_PER_PIXEL = 8;
  * of the tile on the device of deck.gl. The arrays of a tile stay on the GPU
  * while deck.gl keeps the tile, so that a change of a parameter, or a new
  * shader that reads the same arrays, runs again with no new upload.
+ *
+ * For a shader that reads other arrays, the runner uploads the arrays that the
+ * page has in its memory. It empties a tile that lacks an array: deck.gl draws a
+ * coarser tile or nothing there, and loads the tile again when it is in view.
  */
 export class TileRunner {
   /** The device of the runtime. */
   private readonly device: GPUDevice;
   /** The program that runs on each tile. */
   private program: RunningProgram;
-  /** What the owner of the runner hears from it. */
-  private readonly listener: RunnerListener;
+  /** The layer of the runner. */
+  private readonly owner: RunnerOwner;
   /** The tiles that deck.gl keeps. */
   private readonly records = new Set<TileRecord>();
   /** The value of each parameter, by its slot, as the buffer of the values holds it. */
   private values: (number | boolean)[];
   /** One more at each change of a parameter, and at each new program. */
   private generation = 0;
+  /**
+   * The generation that the map shows. Each tile on the map has the colors of
+   * this one, so the map is never a mix of old and new colors.
+   */
+  private drawn = 0;
   /** Whether a loop of passes runs. */
   private passing = false;
+  /** What to call at the end of the pass that runs now. */
+  private passWaiters: (() => void)[] = [];
   /** Whether the runner runs, or why it does not. */
   private state: RunnerState = "running";
+  /** The value of {@link TileRunner.overcountedBytes}. */
+  private overcount = 0;
   /** The count of each step that the runner takes on the GPU. */
   readonly counters: RunnerCounters = {
     pipelines: 0,
@@ -186,10 +238,10 @@ export class TileRunner {
   static create(
     device: GPUDevice,
     pipeline: Pipeline,
-    listener: RunnerListener,
+    owner: RunnerOwner,
   ): TileRunner {
     const values = createParameterValues(pipeline);
-    const runner = new TileRunner(device, { pipeline, values }, listener);
+    const runner = new TileRunner(device, { pipeline, values }, owner);
     runner.counters.pipelines += 1;
     return runner;
   }
@@ -198,11 +250,11 @@ export class TileRunner {
   private constructor(
     device: GPUDevice,
     program: RunningProgram,
-    listener: RunnerListener,
+    owner: RunnerOwner,
   ) {
     this.device = device;
     this.program = program;
-    this.listener = listener;
+    this.owner = owner;
     this.values = program.pipeline.parameters.map(
       (parameter) => parameter.default,
     );
@@ -219,16 +271,31 @@ export class TileRunner {
   }
 
   /**
-   * The name of each array that the shader reads, in binding order. A new
-   * program of the runner reads the same arrays, so the names do not change.
+   * The bytes that deck.gl counts for tiles that do not have them any more.
+   *
+   * deck.gl adds the bytes of a tile when it loads, and subtracts those that the
+   * tile has when deck.gl drops it. So it does not see that the runner emptied a
+   * tile, or gave it other arrays. Add this number to the `maxCacheByteSize` of
+   * deck.gl. It is negative if the tiles have more bytes than deck.gl counts.
    */
+  get overcountedBytes(): number {
+    return this.overcount;
+  }
+
+  /** The name of each array that the shader reads, in binding order. */
   get inputNames(): string[] {
     return this.program.pipeline.inputs.map(({ name }) => name);
   }
 
   /**
    * Run the program on a tile, and put its color in two textures on `device`,
-   * the device of deck.gl.
+   * the device of deck.gl. Return `null` if the shader reads an array that the
+   * tile lacks, also when the shader changes during the load. Then load the
+   * arrays of {@link TileRunner.inputNames} and call this method again.
+   *
+   * The promise resolves when the map shows the shader and the values that the
+   * tile ran with. A change during the load makes the tile wait for its pass, or
+   * run again.
    *
    * The promise rejects with the reason of `signal` if it aborts, and with
    * the error of the runtime if the program does not run on the tile. It
@@ -242,22 +309,52 @@ export class TileRunner {
       readonly index: TileIndex;
       readonly signal?: AbortSignal;
     },
-  ): Promise<TileRecord> {
+  ): Promise<TileRecord | null> {
     this.throwIfDestroyed();
-    const { device, index, signal } = options;
-    const { width, height } = tile;
-    const inputs = this.upload(tile);
-    const shown = this.generation;
-    let color: Color;
-    try {
-      color = await this.run(inputs);
-      signal?.throwIfAborted();
-      this.throwIfDestroyed();
-    } catch (error) {
-      this.free(inputs);
-      throw error;
-    }
+    const { signal } = options;
+    for (;;) {
+      if (!this.hasInputs(tile)) {
+        return null;
+      }
 
+      const { pipeline } = this.program;
+      const shown = this.generation;
+      const inputs = this.upload(tile);
+      let color: Color;
+      try {
+        color = await this.run(inputs);
+        if (this.passing) {
+          await this.passEnd();
+        }
+        signal?.throwIfAborted();
+        this.throwIfDestroyed();
+      } catch (error) {
+        this.free(inputs);
+        throw error;
+      }
+
+      if (shown === this.drawn) {
+        return this.keep(tile, options, { inputs, pipeline, color, shown });
+      }
+
+      this.free(inputs);
+    }
+  }
+
+  /** Keep a tile that ran, with its color in two new textures. */
+  private keep(
+    tile: SourceTile,
+    options: { readonly device: Device; readonly index: TileIndex },
+    ran: {
+      readonly inputs: TileInputs;
+      readonly pipeline: Pipeline;
+      readonly color: Color;
+      readonly shown: number;
+    },
+  ): TileRecord {
+    const { device, index } = options;
+    const { width, height } = tile;
+    const { inputs, pipeline, color, shown } = ran;
     const textures = createColorTextures(
       device,
       width,
@@ -272,16 +369,13 @@ export class TileRunner {
       height,
       byteLength: width * height * TEXTURE_BYTES + inputByteLength(tile),
       inputs,
+      pipeline,
+      tile: null,
       textures,
       shown,
       released: false,
     };
     this.records.add(record);
-
-    // A parameter that changed while the tile loaded needs one more run.
-    if (record.shown !== this.generation) {
-      this.startPasses();
-    }
     return record;
   }
 
@@ -301,15 +395,44 @@ export class TileRunner {
     return { renderPipeline };
   }
 
+  /**
+   * Take the tile of deck.gl that has a record as its content. Call it from
+   * `onTileLoad`. A change that came before this call now reaches the tile.
+   */
+  attach(tile: DeckTile): void {
+    const record = tile.content;
+    if (record === null || record.released) {
+      return;
+    }
+
+    // The map changed since the tile ran. deck.gl counts the bytes of the tile
+    // after this call, so the tile must be empty now.
+    if (record.shown !== this.drawn) {
+      this.release(record);
+      tile.content = null;
+      tile.setNeedsReload();
+      return;
+    }
+
+    record.tile = tile;
+    if (record.shown !== this.generation) {
+      this.startPasses();
+    }
+  }
+
   /** Destroy the arrays and the textures of a tile. Call it from `onTileUnload`. */
   release(record: TileRecord | null | undefined): void {
     if (record === null || record === undefined || record.released) {
       return;
     }
 
-    this.records.delete(record);
-    record.released = true;
-    this.free(record.inputs);
+    // deck.gl can draw the tile until its next update, and it must not draw
+    // textures that are destroyed.
+    if (record.tile !== null) {
+      record.tile.isVisible = false;
+    }
+
+    this.drop(record);
     destroyColorTextures(record.textures);
   }
 
@@ -337,37 +460,24 @@ export class TileRunner {
   }
 
   /**
-   * Whether the runner can run `pipeline` on the arrays of its tiles: the
-   * pipeline is on the device of the runner, and its shader reads the same
-   * arrays as the shader that runs now.
-   */
-  canRun(pipeline: Pipeline): boolean {
-    return (
-      pipeline.device === this.device &&
-      sameShaderInputs(this.program.pipeline, pipeline)
-    );
-  }
-
-  /**
-   * Run the pipeline of a new shader on each tile that deck.gl keeps, on the
-   * arrays that are on the GPU, with no new upload. The old values of the
-   * parameters are freed. The tiles keep the colors of the old shader until a
-   * pass writes the new ones. One pass runs at a time, as for a change of a
-   * parameter, so the next pass takes the newest shader.
+   * Run the pipeline of a new shader on the tiles that deck.gl keeps. The old
+   * values of the parameters are freed. The tiles keep the colors of the old
+   * shader until a pass writes the new ones, and the same pass empties each tile
+   * that lacks an array, so the map changes in one step. One pass runs at a time,
+   * as for a change of a parameter, so the next pass takes the newest shader.
    *
    * `values` holds the value of each slot that a widget gives, and each other
    * slot takes its default. This method returns the error of each value that
    * the new shader refuses, and that slot takes its default.
    *
-   * This method throws an `Error` for a pipeline that {@link TileRunner.canRun}
-   * refuses.
+   * This method throws an `Error` for a pipeline of another device.
    */
   setProgram(
     pipeline: Pipeline,
     values: ReadonlyMap<number, number | boolean>,
   ): unknown[] {
-    if (!this.canRun(pipeline)) {
-      throw new Error("The arrays of the tiles do not fit the new shader");
+    if (pipeline.device !== this.device) {
+      throw new Error("The new shader is on another device than the tiles");
     }
 
     const program = { pipeline, values: createParameterValues(pipeline) };
@@ -407,7 +517,7 @@ export class TileRunner {
 
   /**
    * Destroy the values of the program and each tile, when the layer goes or
-   * draws a shader that reads other arrays. The runner then loads no tile.
+   * draws no expression any more. The runner then loads no tile.
    */
   destroy(): void {
     this.state = "destroyed";
@@ -417,11 +527,23 @@ export class TileRunner {
     this.program.values.destroy();
   }
 
+  /** Keep a tile no more, and free its arrays. The caller destroys its textures. */
+  private drop(record: TileRecord): void {
+    this.records.delete(record);
+    record.released = true;
+    this.free(record.inputs);
+  }
+
   /** Throw if the layer destroyed the runner, which then runs nothing. */
   private throwIfDestroyed(): void {
     if (this.state === "destroyed") {
       throw new Error("The layer destroyed this runner of the shader");
     }
+  }
+
+  /** Whether a tile has each array that the shader reads. */
+  private hasInputs(tile: SourceTile): boolean {
+    return this.inputNames.every((name) => tile.arrays.has(name));
   }
 
   /**
@@ -498,50 +620,242 @@ export class TileRunner {
     for (;;) {
       const generation = this.generation;
       const stale = [...this.records].filter(
-        (record) => record.shown !== generation,
+        (record) => record.shown !== generation && !this.waitsForDeck(record),
       );
       if (stale.length === 0 || this.state !== "running") {
+        // No tile on the map is older than the newest generation.
+        if (this.state === "running") {
+          this.drawn = generation;
+        }
         this.passing = false;
+        this.endPass();
         return;
       }
 
       try {
         await this.pass(stale, generation);
       } catch (error) {
+        // The map cannot show the new colors, and the old ones are not valid. A
+        // change that came during the pass has a newer generation, and a tile
+        // that loads again runs with it.
+        if (this.state === "running") {
+          this.commit([], this.generation);
+        }
         this.passing = false;
-        this.listener.onPassError(error);
+        this.endPass();
+        this.owner.onPassError(error);
         return;
       }
     }
   }
 
+  /** Wait until the pass that runs now ends. */
+  private passEnd(): Promise<void> {
+    return new Promise((resolve) => this.passWaiters.push(resolve));
+  }
+
+  /** Continue each load that waits for the end of a pass. */
+  private endPass(): void {
+    for (const resolve of this.passWaiters.splice(0)) {
+      resolve();
+    }
+  }
+
   /**
-   * Run the program on each tile of `stale` with the values of `generation`,
-   * and write the colors into the textures of the tiles.
+   * Show the results of a pass, in one step: write the new colors, and empty
+   * each other tile that has older ones.
+   */
+  private commit(
+    results: readonly { readonly run: TileRun; readonly color: Color }[],
+    generation: number,
+  ): void {
+    this.drawn = generation;
+    for (const { run, color } of results) {
+      this.show(run, { color, generation });
+    }
+    for (const record of [...this.records]) {
+      if (record.shown !== generation) {
+        this.empty(record);
+      }
+    }
+  }
+
+  /**
+   * Whether a tile lacks an array and is not yet the content of a tile of
+   * deck.gl. A pass cannot empty it, and {@link TileRunner.attach} starts one.
+   */
+  private waitsForDeck(record: TileRecord): boolean {
+    return (
+      record.tile === null &&
+      !sameShaderInputs(record.pipeline, this.program.pipeline) &&
+      this.owner.arraysOf(record.index, this.inputNames) === null
+    );
+  }
+
+  /**
+   * Run the program on the tiles of `stale` with the values of `generation`, and
+   * show the results in one step.
    */
   private async pass(
     stale: readonly TileRecord[],
     generation: number,
   ): Promise<void> {
-    const outputs = stale.map((record) => this.dispatch(record.inputs));
+    const runs: TileRun[] = [];
+    const outputs: TileOutput[] = [];
+    let committed = false;
     try {
+      for (const run of this.runsOf(stale)) {
+        runs.push(run);
+        outputs.push(this.dispatch(run.inputs));
+      }
+
       const colors = await this.readBack(outputs);
-      stale.forEach((record, position) => {
-        const color = colors[position];
-        // deck.gl can drop a tile while its run is on the GPU.
-        if (color !== undefined && !record.released) {
-          writeColorTextures(record.textures, color);
-          record.shown = generation;
-        }
-      });
+      committed = true;
+      this.commit(
+        runs.map((run, position) => ({ run, color: colors[position] })),
+        generation,
+      );
     } finally {
       for (const output of outputs) {
         output.destroy();
       }
+
+      // A pass that failed shows none of its runs, so it frees their uploads.
+      if (!committed) {
+        for (const { inputs, uploadedBytes } of runs) {
+          if (uploadedBytes !== null) {
+            this.free(inputs);
+          }
+        }
+      }
     }
 
     this.counters.passes += 1;
-    this.listener.onPass();
+    this.endPass();
+    this.owner.onPass();
+  }
+
+  /**
+   * Give a run for each tile of `stale` that the program can run on. A tile whose
+   * arrays on the GPU do not fit the program gets an upload of the arrays in the
+   * memory of the page, if deck.gl can draw the tile after the change.
+   */
+  private *runsOf(stale: readonly TileRecord[]): Generator<TileRun> {
+    const { pipeline } = this.program;
+    const others: TileRecord[] = [];
+    for (const record of stale) {
+      if (sameShaderInputs(record.pipeline, pipeline)) {
+        yield {
+          record,
+          inputs: record.inputs,
+          pipeline,
+          uploadedBytes: null,
+        };
+      } else {
+        others.push(record);
+      }
+    }
+
+    // The coarser tiles that deck.gl can draw in the place of a tile that lacks
+    // an array.
+    const placeholders = new Set<DeckTile>();
+    const hidden: TileRecord[] = [];
+    for (const record of others) {
+      if (isHidden(record)) {
+        hidden.push(record);
+        continue;
+      }
+
+      const run = this.uploadedRun(record);
+      if (run !== null) {
+        yield run;
+        continue;
+      }
+
+      let parent = record.tile?.parent ?? null;
+      while (parent !== null && !placeholders.has(parent)) {
+        placeholders.add(parent);
+        parent = parent.parent;
+      }
+    }
+
+    for (const record of hidden) {
+      const run =
+        record.tile !== null && placeholders.has(record.tile)
+          ? this.uploadedRun(record)
+          : null;
+      if (run !== null) {
+        yield run;
+      }
+    }
+  }
+
+  /**
+   * Return a run of a tile on new uploads of the arrays in the memory of the
+   * page, or `null` if the page lacks an array.
+   */
+  private uploadedRun(record: TileRecord): TileRun | null {
+    const tile = this.owner.arraysOf(record.index, this.inputNames);
+    if (tile === null) {
+      return null;
+    }
+
+    return {
+      record,
+      inputs: this.upload(tile),
+      pipeline: this.program.pipeline,
+      uploadedBytes: inputByteLength(tile),
+    };
+  }
+
+  /**
+   * Show the color of a run on its tile, and free the arrays that the tile no
+   * longer reads.
+   */
+  private show(
+    { record, inputs, pipeline, uploadedBytes }: TileRun,
+    shown: { readonly color: Color; readonly generation: number },
+  ): void {
+    // deck.gl can drop a tile while its run is on the GPU.
+    if (record.released) {
+      if (uploadedBytes !== null) {
+        this.free(inputs);
+      }
+      return;
+    }
+
+    writeColorTextures(record.textures, shown.color);
+    record.shown = shown.generation;
+    if (uploadedBytes === null) {
+      return;
+    }
+
+    this.free(record.inputs);
+    record.inputs = inputs;
+    record.pipeline = pipeline;
+    const byteLength =
+      record.width * record.height * TEXTURE_BYTES + uploadedBytes;
+    if (record.tile !== null) {
+      this.overcount += record.byteLength - byteLength;
+    }
+    record.byteLength = byteLength;
+  }
+
+  /**
+   * Free a tile, and make deck.gl load it again when it is in view. Until then,
+   * deck.gl draws a coarser tile in its place, or nothing.
+   */
+  private empty(record: TileRecord): void {
+    const { tile } = record;
+    // deck.gl dropped the tile during the pass, or it does not have it yet.
+    if (record.released || tile === null) {
+      return;
+    }
+
+    this.release(record);
+    this.overcount += record.byteLength;
+    tile.content = null;
+    tile.setNeedsReload();
   }
 
   /**
@@ -590,6 +904,14 @@ export function readBackGroups<T>(
     groups.push(group);
   }
   return groups;
+}
+
+/**
+ * Return whether deck.gl has a tile that it does not draw. A tile of the view
+ * that has just loaded is not hidden, because the next update draws it.
+ */
+function isHidden({ tile }: TileRecord): boolean {
+  return tile !== null && !tile.isVisible && !tile.isSelected;
 }
 
 /** Return the bytes of the arrays and the masks of a tile. */

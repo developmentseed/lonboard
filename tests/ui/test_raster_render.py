@@ -17,6 +17,7 @@ from test_raster_expression import (
     DEVICE_LOST,
     LOSE_DEVICE,
     TILE_COUNT,
+    VIEW_STATE,
     before_each_fetch,
     canvas_image,
     color_matches,
@@ -128,6 +129,38 @@ HOLD_READ_BACK = """
       held.push(() => mapped.then(resolve, reject));
     });
   };
+}
+"""
+
+# Make the next read back that starts after `window.__failReadBack` is set fail,
+# after 2 s.
+FAIL_READ_BACK = """
+() => {
+  const mapAsync = GPUBuffer.prototype.mapAsync;
+  window.__failReadBack = false;
+  GPUBuffer.prototype.mapAsync = async function (...args) {
+    if (window.__failReadBack) {
+      window.__failReadBack = false;
+      await new Promise((resolve) => setTimeout(resolve, 2000));
+      throw new Error("The test fails this read back");
+    }
+    return mapAsync.apply(this, args);
+  };
+}
+"""
+
+# Destroy the textures of each tile, as the runner does when the layer drops it, and
+# draw before deck.gl updates its layers. Return the error of WebGL: 0 is no error.
+DRAW_AFTER_RELEASE = """
+(id) => {
+  const runner = window.__lonboardTileRunners.get(id);
+  const { gl } = window.__deck.device;
+  while (gl.getError() !== gl.NO_ERROR) {}
+  for (const record of [...runner.records]) {
+    runner.release(record);
+  }
+  window.__deck.redraw("test");
+  return gl.getError();
 }
 """
 
@@ -316,6 +349,46 @@ def test_a_change_during_a_pass_draws_the_newest_expression(page_session, tmp_pa
 
 
 @pytest.mark.usefixtures("solara_test")
+def test_a_change_during_a_pass_that_fails_draws_the_newest_expression(
+    page_session,
+    tmp_path,
+):
+    # Only a page has a pass on the GPU that can fail.
+    page_session.evaluate(FAIL_READ_BACK)
+    source = gradient_source(tmp_path)
+    layer = RasterLayer(source, render=solid(source, OLD_COLOR))
+    show(page_session, layer)
+    tiles = wait_for_tiles(page_session, layer)
+
+    # The pass of the first new expression fails after 2 s, and the second new
+    # expression comes during it.
+    page_session.evaluate("() => { window.__failReadBack = true; }")
+    layer.render = solid(source, NEW_COLOR)
+    page_session.wait_for_timeout(700)
+    newest = (40, 40, 200)
+    layer.render = solid(source, newest)
+
+    failed = "The test fails this read back"
+    assert failed in wait_for_error(page_session, layer, failed)
+    assert wait_for_tiles(page_session, layer) == tiles
+    assert check_colors(page_session, layer, source, solid_colors(newest)) == tiles
+
+
+@pytest.mark.usefixtures("solara_test")
+def test_a_draw_before_the_next_update_of_deck_gl_reads_no_destroyed_texture(
+    page_session,
+    tmp_path,
+):
+    # Only a page has a draw of deck.gl between a change and its next update.
+    source = gradient_source(tmp_path)
+    layer = RasterLayer(source, render=solid(source, OLD_COLOR))
+    show(page_session, layer)
+    assert wait_for_tiles(page_session, layer) > 0
+
+    assert page_session.evaluate(DRAW_AFTER_RELEASE, layer.model_id) == 0
+
+
+@pytest.mark.usefixtures("solara_test")
 def test_a_pipeline_of_an_older_value_that_is_ready_last_draws_nothing(
     page_session,
     tmp_path,
@@ -432,6 +505,8 @@ class TwoArraySource(COGSource):
     def __init__(self, geotiff: Any) -> None:
         super().__init__(geotiff)
         self._copy_name = f"{self._name}-copy"
+        self.asked: list[tuple[str, ...]] = []
+        """The names of the arrays of each request of the page."""
 
     def copy(self) -> rx.Expr:
         """Return the second array, which has the elements of the first."""
@@ -454,6 +529,7 @@ class TwoArraySource(COGSource):
         z: int,
         names: Sequence[str],
     ) -> TileArrays:
+        self.asked.append(tuple(names))
         arrays = self._tile_arrays(await self._fetch_tile(x, y, z, names))
         [array] = arrays.arrays
         copy = TileArray(name=self._copy_name, data=array.data, axes=array.axes)
@@ -465,26 +541,103 @@ class TwoArraySource(COGSource):
 
 
 @pytest.mark.usefixtures("solara_test")
-def test_a_shader_that_reads_other_arrays_loads_the_tiles_again(page_session, tmp_path):
+def test_the_page_asks_for_each_array_of_a_tile_one_time(page_session, tmp_path):
     path = write_geotiff(tmp_path / "gradient.tif", gradient(3, 256, np.uint8))
     source = TwoArraySource(open_source(path)._geotiff)
     red, green, blue = source
+    copy_red, copy_green, copy_blue = source.copy()
     layer = RasterLayer(source, render=rx.rgb(red, green, blue))
-    requests = count_requests(layer)
     show(page_session, layer)
     tiles = wait_for_tiles(page_session, layer)
     page_session.evaluate(KEEP_RUNNER, layer.model_id)
-    requested = len(requests)
+    assert source.asked == [(source._name,)] * tiles
+    source.asked.clear()
 
-    # The new expression reads the second array, which no tile on the GPU has.
-    copy_red, copy_green, copy_blue = source.copy()
+    # The new expression reads the second array, which the page does not have.
     layer.render = rx.rgb(copy_blue, copy_red, copy_green)
     page_session.wait_for_timeout(1000)
-
     assert wait_for_tiles(page_session, layer) == tiles
-    assert len(requests) - requested == tiles
-    assert not page_session.evaluate(SAME_RUNNER, layer.model_id)
     assert check_colors(page_session, layer, source, permuted_color) == tiles
+    assert source.asked == [(source._copy_name,)] * tiles
+    source.asked.clear()
+
+    # The page has both arrays now, in each order and alone.
+    passes = counters(page_session, layer)["passes"]
+    for render, colors in [
+        (rx.rgb(red, copy_green, blue), true_color),
+        (rx.rgb(copy_blue, red, green), permuted_color),
+        (rx.rgb(red, green, blue), true_color),
+    ]:
+        layer.render = render
+        passes += 1
+        wait_for_passes(page_session, layer, passes)
+        assert check_colors(page_session, layer, source, colors) == tiles
+
+    assert source.asked == []
+    assert page_session.evaluate(SAME_RUNNER, layer.model_id)
+    assert counters(page_session, layer)["inputsOnGpu"] == tiles
+
+
+@pytest.mark.usefixtures("solara_test")
+def test_two_sources_whose_arrays_have_one_name_draw_their_own_data(
+    page_session,
+    tmp_path,
+):
+    data = gradient(3, 256, np.uint8)
+    first = open_source(write_geotiff(tmp_path / "first.tif", data))
+    second = open_source(write_geotiff(tmp_path / "second.tif", 255 - data))
+    second._name = first._name
+    second._names = first._names
+    m, _ = show(page_session, RasterLayer(first, render=rx.rgb(*first)))
+    layer = RasterLayer(second, render=rx.rgb(*second))
+
+    # The page has the arrays of the first source when it draws the second one.
+    page_session.wait_for_timeout(3000)
+    m.add_layer(layer)
+
+    tiles = wait_for_tiles(page_session, layer)
+    assert tiles > 0
+    assert check_colors(page_session, layer, second, true_color) == tiles
+
+
+@pytest.mark.usefixtures("solara_test")
+def test_a_tile_that_waits_for_an_array_shows_a_coarser_tile_of_the_new_expression(
+    page_session,
+    tmp_path,
+):
+    path = write_geotiff(tmp_path / "gradient.tif", gradient(3, 256, np.uint8))
+    source = TwoArraySource(open_source(path)._geotiff)
+    copy_red, copy_green, copy_blue = source.copy()
+    old = solid(source, OLD_COLOR)
+    new = rx.rgb(
+        copy_red * 0 + NEW_COLOR[0],
+        copy_green * 0 + NEW_COLOR[1],
+        copy_blue * 0 + NEW_COLOR[2],
+    )
+    layer = RasterLayer(source, render=new)
+
+    # The page gets the array of the new expression for the middle level only, and
+    # the array of the old one for the finest level too.
+    m, canvas = show(page_session, layer, {**VIEW_STATE, "zoom": 6})
+    wait_for_tiles(page_session, layer)
+    layer.render = old
+    page_session.wait_for_timeout(1000)
+    m.set_view_state(zoom=7)
+    page_session.wait_for_timeout(1000)
+    wait_for_tiles(page_session, layer)
+    shown = count_pixels(canvas_image(page_session, canvas), OLD_COLOR)
+    assert shown > 0
+
+    slow_fetch(layer, lambda _x, _y: True)
+    asked = len(source.asked)
+    layer.render = new
+    page_session.wait_for_timeout(2000)
+
+    # Python did not answer yet, so each tile of the finest level lacks its array.
+    assert len(source.asked) == asked
+    image = canvas_image(page_session, canvas)
+    assert count_pixels(image, OLD_COLOR) == 0
+    assert count_pixels(image, NEW_COLOR) == pytest.approx(shown, rel=0.02)
 
 
 @pytest.mark.usefixtures("solara_test")
@@ -518,11 +671,10 @@ def test_a_tile_of_a_runner_that_the_layer_dropped_shows_no_error(
         }""",
         layer.model_id,
     )
-    copy_red, copy_green, copy_blue = source.copy()
-    layer.render = rx.rgb(copy_blue, copy_red, copy_green)
-    wait_for_tiles(page_session, layer)
+    layer.render = image_of(NEW_COLOR)
+    page_session.wait_for_function("() => window.__released > 0", timeout=10_000)
+    page_session.wait_for_timeout(500)
 
-    assert page_session.evaluate("() => window.__released") > 0
     assert layer._error_output.outputs == ()
 
 
@@ -692,15 +844,18 @@ def error_count(layer: RasterLayer, text: str) -> int:
 
 
 @pytest.mark.usefixtures("solara_test")
-def test_a_shader_that_webgpu_refuses_keeps_the_old_tiles(page_session, tmp_path):
+def test_a_shader_that_webgpu_refuses_draws_nothing_until_the_next_one(
+    page_session,
+    tmp_path,
+):
     source = gradient_source(tmp_path)
     red, green, blue = source
-    layer = RasterLayer(source, render=rx.rgb(red, green, blue))
+    layer = RasterLayer(source, render=solid(source, OLD_COLOR))
     requests = count_requests(layer)
-    show(page_session, layer)
+    _, canvas = show(page_session, layer)
     tiles = wait_for_tiles(page_session, layer)
-    before = counters(page_session, layer)
     requested = len(requests)
+    assert count_pixels(canvas_image(page_session, canvas), OLD_COLOR) > 0
 
     # raster-expr makes no shader that WebGPU refuses, so the test sends one, as a
     # new value of `render` does.
@@ -710,9 +865,13 @@ def test_a_shader_that_webgpu_refuses_keeps_the_old_tiles(page_session, tmp_path
 
     assert REFUSED in wait_for_error(page_session, layer, REFUSED)
     page_session.wait_for_timeout(500)
-    assert counters(page_session, layer) == before
+    assert count_pixels(canvas_image(page_session, canvas), OLD_COLOR) == 0
+
+    # The page has the arrays of each tile, so the next shader needs no request.
+    layer.render = rx.rgb(blue, red, green)
+    assert wait_for_tiles(page_session, layer) == tiles
+    assert check_colors(page_session, layer, source, permuted_color) == tiles
     assert len(requests) == requested
-    assert check_colors(page_session, layer, source, true_color) == tiles
 
 
 @pytest.mark.usefixtures("solara_test")

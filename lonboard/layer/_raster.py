@@ -359,6 +359,7 @@ class RasterLayer(BaseLayer, Generic[T]):
         super().__init__(
             _tileset=source._tileset,
             _crs=source._tileset.crs,
+            _source_id=source._id,
             render=render,
             **kwargs,
         )  # type: ignore
@@ -417,8 +418,8 @@ class RasterLayer(BaseLayer, Generic[T]):
     def _send_drawing(self, _change: dict[str, Any]) -> None:
         """Send the new drawing to the browser in one message.
 
-        For an expression, the browser runs the new shader on the tiles that it
-        has. For a callback, it asks for each tile in view again.
+        For an expression, the browser runs the new shader on the arrays that it
+        has, and asks for the others. For a callback, it asks for each tile in view again.
         """
         with self.hold_sync():
             match self._drawing:
@@ -713,9 +714,9 @@ class RasterLayer(BaseLayer, Generic[T]):
     For a layer of a source, this is a color of `rx.rgb` or `rx.rgba` of
     [raster-expr](https://pypi.org/project/raster-expr/): an expression of the bands of
     the source, or a callback that renders each tile. Set a new color, and the map
-    draws it at once. The browser runs the new shader on the tiles that it has, with no
-    new request to Python. Each tile keeps its old colors until its new colors are
-    ready.
+    draws it at once where the browser has the data: it asks Python only for an array of
+    a tile that it does not have. The map keeps the old colors until the new ones are
+    ready. Then a tile that still waits for an array is blank, or shows a coarser tile.
 
     For a layer of [from_geotiff][lonboard.RasterLayer.from_geotiff] or
     [from_pmtiles][lonboard.RasterLayer.from_pmtiles], this is the callback that
@@ -731,8 +732,8 @@ class RasterLayer(BaseLayer, Generic[T]):
     assignment, and the layer keeps the value that it had. Such a value is a color
     that reads an array that the source does not give, or a color for a layer of
     `from_geotiff` or `from_pmtiles`. If the browser cannot run the shader of a new
-    color, the map shows the error, and it keeps the old colors. `render` is then the
-    new color.
+    color, the map shows the error, and it draws no tile until `render` gets another
+    value.
 
     !!! warning
         Expressions are experimental. This API can change in a later version.
@@ -758,6 +759,12 @@ class RasterLayer(BaseLayer, Generic[T]):
     gray = ((ndvi + 1.0) * 127.5).astype("uint32")
     layer.render = rx.rgb(gray, gray, gray)
     ```
+    """
+
+    _source_id = t.Unicode(allow_none=True, default_value=None)
+    """The identifier of the source of the layer, or `None` for a layer with no source.
+
+    The browser keeps the arrays of the tiles in its memory by this identifier.
     """
 
     _shader = t.Unicode(allow_none=True, default_value=None)

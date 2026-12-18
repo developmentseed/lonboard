@@ -1,6 +1,9 @@
 import { describe, expect, it } from "vitest";
 
-import { decodeTileArrays } from "../model/layer/raster/arrays.js";
+import {
+  decodeTileArrays,
+  joinTileArrays,
+} from "../model/layer/raster/arrays.js";
 import type { ArraysReply } from "../model/layer/raster/messages.js";
 
 /** A reply of one array of a 2 x 1 tile with two bands for each pixel. */
@@ -28,9 +31,9 @@ describe("decodeTileArrays", () => {
   ] as const)("gives a %s array as a %o", (dtype, TypedArray) => {
     const bytes = new TypedArray(VALUES).buffer;
 
-    const tile = decodeTileArrays(replyOf(dtype), [new DataView(bytes)]);
+    const arrays = decodeTileArrays(replyOf(dtype), [new DataView(bytes)]);
 
-    const image = tile.arrays.get("image");
+    const image = arrays.get("image")?.array;
     expect(image?.data).toBeInstanceOf(TypedArray);
     expect(Array.from(image?.data ?? [])).toEqual(VALUES);
   });
@@ -38,10 +41,11 @@ describe("decodeTileArrays", () => {
   it("gives the size of the tile and the axes of each array", () => {
     const bytes = new Uint8Array(VALUES).buffer;
 
-    const tile = decodeTileArrays(replyOf("uint8"), [new DataView(bytes)]);
+    const arrays = decodeTileArrays(replyOf("uint8"), [new DataView(bytes)]);
 
-    expect([tile.width, tile.height]).toEqual([2, 1]);
-    expect(tile.arrays.get("image")?.axes).toEqual(["y", "x", 2]);
+    const image = arrays.get("image");
+    expect([image?.width, image?.height]).toEqual([2, 1]);
+    expect(image?.array.axes).toEqual(["y", "x", 2]);
   });
 
   it("gives a view of a buffer at an aligned offset, with no copy", () => {
@@ -49,9 +53,9 @@ describe("decodeTileArrays", () => {
     new Float32Array(message, 8).set(VALUES);
 
     const view = new DataView(message, 8, VALUES.length * 4);
-    const tile = decodeTileArrays(replyOf("float32"), [view]);
+    const arrays = decodeTileArrays(replyOf("float32"), [view]);
 
-    expect(tile.arrays.get("image")?.data.buffer).toBe(message);
+    expect(arrays.get("image")?.array.data.buffer).toBe(message);
   });
 
   it("copies a buffer at an offset that is not aligned", () => {
@@ -61,9 +65,9 @@ describe("decodeTileArrays", () => {
       view.setFloat32(index * 4, value, true);
     }
 
-    const tile = decodeTileArrays(replyOf("float32"), [view]);
+    const arrays = decodeTileArrays(replyOf("float32"), [view]);
 
-    const image = tile.arrays.get("image");
+    const image = arrays.get("image")?.array;
     expect(image?.data.buffer).not.toBe(message);
     expect(Array.from(image?.data ?? [])).toEqual(VALUES);
   });
@@ -77,18 +81,54 @@ describe("decodeTileArrays", () => {
       arrays: [{ ...description, mask: "mask" }],
     };
 
-    const tile = decodeTileArrays(reply, [
+    const arrays = decodeTileArrays(reply, [
       new DataView(image),
       new DataView(mask),
     ]);
 
-    expect(tile.masks.get("mask")?.buffer).toBe(mask);
-    expect(Array.from(tile.masks.get("mask") ?? [])).toEqual([1, 0]);
+    const decoded = arrays.get("image");
+    expect(decoded?.mask?.data.buffer).toBe(mask);
+    expect(decoded?.mask).toEqual({
+      name: "mask",
+      data: new Uint8Array([1, 0]),
+    });
+    expect(decoded?.byteLength).toBe(VALUES.length + 2);
   });
 
   it("refuses a reply with another number of buffers than arrays and masks", () => {
     expect(() => decodeTileArrays(replyOf("uint8"), [])).toThrow(
       "The reply has 1 arrays, 0 masks and 0 buffers",
     );
+  });
+});
+
+describe("joinTileArrays", () => {
+  it("gives the tile of the arrays of two replies, each with its mask", () => {
+    const parts = ["red", "nir"].map((name, index) => {
+      const [description] = replyOf("uint8").arrays;
+      const reply = {
+        ...replyOf("uint8"),
+        arrays: [{ ...description, name, mask: `${name}-mask` }],
+      };
+      return decodeTileArrays(reply, [
+        new DataView(new Uint8Array(VALUES).buffer),
+        new DataView(new Uint8Array([index, 1]).buffer),
+      ]);
+    });
+
+    const tile = joinTileArrays(new Map(parts.flatMap((part) => [...part])));
+
+    expect([tile?.width, tile?.height]).toEqual([2, 1]);
+    expect([...(tile?.arrays.keys() ?? [])]).toEqual(["red", "nir"]);
+    expect(tile?.masks).toEqual(
+      new Map([
+        ["red-mask", new Uint8Array([0, 1])],
+        ["nir-mask", new Uint8Array([1, 1])],
+      ]),
+    );
+  });
+
+  it("gives no tile for no array", () => {
+    expect(joinTileArrays(new Map())).toBeNull();
   });
 });

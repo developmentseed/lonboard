@@ -27,13 +27,19 @@ import {
   ShaderRefusedError,
   shaderReport,
 } from "../../../gpu/raster/shader-report.js";
-import type { TileRecord } from "../../../gpu/raster/tile-runner.js";
+import type {
+  SourceTile,
+  TileRecord,
+} from "../../../gpu/raster/tile-runner.js";
 import { TileRunner } from "../../../gpu/raster/tile-runner.js";
+import type { TileIndex } from "../../../tile-cache/array-cache.js";
+import { TileArrayCache } from "../../../tile-cache/array-cache.js";
 import { omitUndefined } from "../../../util.js";
 import { invoke } from "../../dispatch.js";
 import { initializeChildModels } from "../../initialize.js";
 import { BaseLayerModel } from "../base.js";
-import { decodeTileArrays } from "./arrays.js";
+import type { PageArray } from "./arrays.js";
+import { decodeTileArrays, joinTileArrays } from "./arrays.js";
 import type {
   ArraysReply,
   EmptyReply,
@@ -48,6 +54,17 @@ import {
 } from "./messages.js";
 import type { WidgetSlots } from "./parameters.js";
 import { ParameterModel, slotOfWidget } from "./parameters.js";
+
+/** The largest sum of the bytes of {@link PAGE_ARRAYS}: 1 GiB. */
+const PAGE_ARRAY_BYTES = 2 ** 30;
+
+/**
+ * The arrays of the tiles that Python sent, for a later shader that reads them,
+ * or for a tile that comes back into view. Each map loads a copy of the bundle,
+ * so the layers of one map share these arrays. The key of an array has the
+ * identifier of its source, so two layers of one source share its tiles.
+ */
+const PAGE_ARRAYS = new TileArrayCache<PageArray>(PAGE_ARRAY_BYTES);
 
 type TileData = MinimalTileData & {
   image: TextureSource;
@@ -296,8 +313,8 @@ export class RasterModel extends BaseLayerModel {
   };
 
   /**
-   * Load a tile of a layer that draws an expression: ask Python for the arrays
-   * of the tile, and run the shader on them.
+   * Load a tile of a layer that draws an expression: get the arrays of the tile
+   * from the memory of the page or from Python, and run the shader on them.
    */
   getExpressionTileData = async (
     tile: TileLoadProps,
@@ -312,37 +329,22 @@ export class RasterModel extends BaseLayerModel {
 
     const { device, signal } = options;
     const { x, y, z } = tile.index;
+    const index: TileIndex = { x, y, z };
 
     try {
-      // Python sends the arrays that the shader of this runner reads and no
-      // other, so the reply fits it, also when `render` changes meanwhile.
-      const [message, buffers] = await invoke<
-        EmptyReply | ArraysReply | ErrorReply
-      >(
-        this.model,
-        arraysRequest(tile.index, runner.inputNames),
-        TILE_REQUEST_KIND,
-        {
-          signal,
-          timeout: 10000,
-        },
-      );
+      // A new value of `render` can read another array than the one that was
+      // loading, so the tile loads until it has each array of the newest shader.
+      for (;;) {
+        const arrays = await this.loadArrays(index, runner.inputNames, signal);
+        if (arrays === null) {
+          return null;
+        }
 
-      if (message.type === "error") {
-        console.error("Error fetching tile data:", message.error);
-        return null;
+        const record = await runner.loadTile(arrays, { device, index, signal });
+        if (record !== null) {
+          return record;
+        }
       }
-
-      if (message.type === "empty") {
-        return null;
-      }
-
-      const arrays = decodeTileArrays(message, buffers);
-      return await runner.loadTile(arrays, {
-        device,
-        index: { x, y, z },
-        signal,
-      });
     } catch (error) {
       // A tile that leaves the view aborts, which is not an error. A lost
       // device has a text of its own. A runner that the layer dropped to load
@@ -357,6 +359,74 @@ export class RasterModel extends BaseLayerModel {
       return null;
     }
   };
+
+  /**
+   * Return the arrays `names` of a tile. Ask Python only for those that the page
+   * lacks, and keep them in the memory of the page. Return `null` for a tile that
+   * Python cannot give.
+   */
+  private async loadArrays(
+    index: TileIndex,
+    names: readonly string[],
+    signal: AbortSignal | undefined,
+  ): Promise<SourceTile | null> {
+    const held = this.heldArrays(index, names);
+    const missing = names.filter((name) => !held.has(name));
+    if (missing.length === 0) {
+      return joinTileArrays(held);
+    }
+
+    const [message, buffers] = await invoke<
+      EmptyReply | ArraysReply | ErrorReply
+    >(this.model, arraysRequest(index, missing), TILE_REQUEST_KIND, {
+      signal,
+      timeout: 10000,
+    });
+
+    if (message.type === "error") {
+      console.error("Error fetching tile data:", message.error);
+      return null;
+    }
+
+    if (message.type === "empty") {
+      return null;
+    }
+
+    const loaded = decodeTileArrays(message, buffers);
+    for (const name of missing) {
+      const array = loaded.get(name);
+      if (array === undefined) {
+        throw new Error(`The tile has no array "${name}"`);
+      }
+
+      PAGE_ARRAYS.set(this.arrayKey(name), index, array);
+      held.set(name, array);
+    }
+    return joinTileArrays(held);
+  }
+
+  /** Return the arrays of `names` of a tile that the page has in its memory. */
+  private heldArrays(
+    index: TileIndex,
+    names: readonly string[],
+  ): Map<string, PageArray> {
+    const held = new Map<string, PageArray>();
+    for (const name of names) {
+      const array = PAGE_ARRAYS.get(this.arrayKey(name), index);
+      if (array !== undefined) {
+        held.set(name, array);
+      }
+    }
+    return held;
+  }
+
+  /**
+   * Return the key of an array in the memory of the page. Two sources can give
+   * one name, so the key has the identifier of the source of this layer.
+   */
+  private arrayKey(name: string): string {
+    return `${this.model.get("_source_id")}/${name}`;
+  }
 
   /** Return the runner of the shader on the tiles, and make it at the first call. */
   protected loadTileRunner(): Promise<TileRunner> {
@@ -393,8 +463,8 @@ export class RasterModel extends BaseLayerModel {
 
   /**
    * Draw a new value of `render` on the tiles that the layer keeps: run its
-   * shader on the arrays that are on the GPU, with no request to Python. A
-   * newer value that comes meanwhile draws in its place.
+   * shader on the arrays that the page has. A tile that lacks an array loads it
+   * from Python. A newer value that comes meanwhile draws in its place.
    */
   private async drawRender(render: RenderValue): Promise<void> {
     // With no runner, the tiles of the layer are images of a callback, or the
@@ -422,9 +492,9 @@ export class RasterModel extends BaseLayerModel {
     try {
       pipeline = await this.makePipeline(await gpuDevice(), render.shader);
     } catch (error) {
-      // The tiles keep the colors of the old value.
       if (this.isNewest(render)) {
         this.reportError(error);
+        this.drawNothing(error);
       }
       return;
     }
@@ -432,12 +502,6 @@ export class RasterModel extends BaseLayerModel {
     // A newer value came, or the layer left the map, while the page made the
     // pipeline.
     if (!this.isNewest(render) || runner !== this.drawing?.runner) {
-      return;
-    }
-
-    // The arrays on the GPU do not fit a shader that reads other arrays.
-    if (!runner.canRun(pipeline)) {
-      this.reloadTiles();
       return;
     }
 
@@ -466,6 +530,19 @@ export class RasterModel extends BaseLayerModel {
    */
   private reloadTiles(): void {
     this.dropTileRunner();
+    this.reloads += 1;
+    this.updateStateCallback();
+  }
+
+  /**
+   * Drop each tile, and load none until `render` gets a new value: the page could
+   * not make a runner of the newest shader, and the colors of the old one are not
+   * those of `render`.
+   */
+  private drawNothing(error: unknown): void {
+    this.dropTileRunner();
+    this.loadingTileRunner = Promise.reject(error);
+    this.loadingTileRunner.catch(() => undefined);
     this.reloads += 1;
     this.updateStateCallback();
   }
@@ -544,11 +621,18 @@ export class RasterModel extends BaseLayerModel {
     const device = await gpuDevice();
     const pipeline = await this.makePipeline(device, shader);
     const runner = TileRunner.create(device, pipeline, {
+      arraysOf: (index, names) => {
+        const held = this.heldArrays(index, names);
+        return held.size === names.length ? joinTileArrays(held) : null;
+      },
       // A render of the layer draws the loaded tiles again, with the colors
       // that the pass wrote into their textures: deck.gl-raster renders the
       // loaded tiles again at each render of its layer.
       onPass: () => this.updateStateCallback(),
       onPassError: (error) => {
+        // deck.gl loads the emptied tiles again at its next update.
+        this.updateStateCallback();
+
         // A lost device has a text of its own.
         if (!this.deviceLost) {
           this.reportError(error);
@@ -677,16 +761,31 @@ export class RasterModel extends BaseLayerModel {
     });
   }
 
+  /**
+   * Return the limit in bytes of the tile cache of deck.gl, corrected for the
+   * bytes that deck.gl counts wrongly, or nothing if the layer has no limit.
+   */
+  private correctedCacheLimit(): Pick<TileLayerProps, "maxCacheByteSize"> {
+    if (typeof this.maxCacheByteSize !== "number") {
+      return {};
+    }
+
+    const overcounted = this.drawing?.runner.overcountedBytes ?? 0;
+    return { maxCacheByteSize: this.maxCacheByteSize + overcounted };
+  }
+
   renderExpression(
     tilesetDescriptor: RasterTilesetDescriptor,
   ): RasterTileLayer<TileRecord | null> {
     return new RasterTileLayer<TileRecord | null>({
       ...this.baseLayerProps(),
       ...this.layerProps(),
+      ...this.correctedCacheLimit(),
       tilesetDescriptor,
       getTileData: this.getExpressionTileData,
       renderTile: (record) =>
         record && this.drawing ? this.drawing.runner.renderTile(record) : null,
+      onTileLoad: (tile) => this.drawing?.runner.attach(tile),
       onTileUnload: (tile) => this.drawing?.runner.release(tile.content),
     });
   }

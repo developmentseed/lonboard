@@ -25,13 +25,19 @@ describe("the messages of a raster layer", () => {
       (bytes) => new DataView(new Uint8Array(bytes).buffer),
     );
 
-    const tile = decodeTileArrays(
+    const arrays = decodeTileArrays(
       examples.replies.arrays as ArraysReply,
       buffers,
     );
 
-    expect(tile.arrays.get("red")?.data).toEqual(new Uint8Array([7, 8]));
-    expect(tile.arrays.get("nir")?.data).toEqual(new Uint16Array([1, 2]));
-    expect(tile.masks).toEqual(new Map([["red-mask", new Uint8Array([1, 0])]]));
+    const red = arrays.get("red");
+    const nir = arrays.get("nir");
+    expect(red?.array.data).toEqual(new Uint8Array([7, 8]));
+    expect(nir?.array.data).toEqual(new Uint16Array([1, 2]));
+    expect(red?.mask).toEqual({
+      name: "red-mask",
+      data: new Uint8Array([1, 0]),
+    });
+    expect(nir?.mask).toBeNull();
   });
 });

@@ -10,7 +10,7 @@ import type {
   InputAxis,
   StorageType,
 } from "@developmentseed/raster-expr-webgpu-runtime";
-import type { TileIndex } from "../../../gpu/raster/tile-runner.js";
+import type { TileIndex } from "../../../tile-cache/array-cache.js";
 
 /** The kind of a request for a tile. `invoke` adds the kinds of its reply and of its cancel. */
 export const TILE_REQUEST_KIND = "raster-get-tile-data";
