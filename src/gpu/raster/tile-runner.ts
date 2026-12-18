@@ -27,7 +27,6 @@ import type { TileIndex } from "../../tile-cache/array-cache.js";
 import { sameShaderInputs } from "./shader-inputs.js";
 import type { ColorTextures, TextureBytes } from "./textures.js";
 import {
-  clearColorTextures,
   createColorTextures,
   destroyColorTextures,
   readColorTextures,
@@ -68,10 +67,11 @@ export interface RunningProgram {
  */
 export interface DeckTile {
   /**
-   * Whether deck.gl drew the tile at its last update, also in the place of
-   * another tile. It is false for a tile that loaded after that update.
+   * Whether deck.gl draws the tile, also in the place of another tile. deck.gl
+   * sets it at each update, so it is false for a tile that loaded after that
+   * update. The runner sets it to false for a tile whose textures it destroys.
    */
-  readonly isVisible: boolean;
+  isVisible: boolean;
   /** Whether the tile is one of the tiles of the view. */
   readonly isSelected: boolean;
   /** The nearest coarser tile that deck.gl has. */
@@ -205,11 +205,6 @@ export class TileRunner {
   private readonly owner: RunnerOwner;
   /** The tiles that deck.gl keeps. */
   private readonly records = new Set<TileRecord>();
-  /**
-   * The textures of the emptied tiles, which deck.gl can still draw until its
-   * next update. They are clear, so they draw nothing.
-   */
-  private cleared: ColorTextures[] = [];
   /** The value of each parameter, by its slot, as the buffer of the values holds it. */
   private values: (number | boolean)[];
   /** One more at each change of a parameter, and at each new program. */
@@ -316,8 +311,6 @@ export class TileRunner {
     },
   ): Promise<TileRecord | null> {
     this.throwIfDestroyed();
-    // deck.gl loads a tile at an update, so it draws no emptied tile any more.
-    this.destroyCleared();
     const { signal } = options;
     for (;;) {
       if (!this.hasInputs(tile)) {
@@ -433,6 +426,12 @@ export class TileRunner {
       return;
     }
 
+    // deck.gl can draw the tile until its next update, and it must not draw
+    // textures that are destroyed.
+    if (record.tile !== null) {
+      record.tile.isVisible = false;
+    }
+
     this.drop(record);
     destroyColorTextures(record.textures);
   }
@@ -525,7 +524,6 @@ export class TileRunner {
     for (const record of [...this.records]) {
       this.release(record);
     }
-    this.destroyCleared();
     this.program.values.destroy();
   }
 
@@ -534,13 +532,6 @@ export class TileRunner {
     this.records.delete(record);
     record.released = true;
     this.free(record.inputs);
-  }
-
-  /** Destroy the textures of the emptied tiles. */
-  private destroyCleared(): void {
-    for (const textures of this.cleared.splice(0)) {
-      destroyColorTextures(textures);
-    }
   }
 
   /** Throw if the layer destroyed the runner, which then runs nothing. */
@@ -861,9 +852,7 @@ export class TileRunner {
       return;
     }
 
-    this.drop(record);
-    clearColorTextures(record.textures);
-    this.cleared.push(record.textures);
+    this.release(record);
     this.overcount += record.byteLength;
     tile.content = null;
     tile.setNeedsReload();
